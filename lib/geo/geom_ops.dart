@@ -80,7 +80,7 @@ Shape? unionShapes(List<Shape> list) {
   final ops = GeomOps.forShapes(list);
   var g = ops.polygon(list.first);
   for (final s in list.skip(1)) {
-    g = _nn(g.union(ops.polygon(s)));
+    g = _nn(g.unionGeom(ops.polygon(s)));
   }
   // небольшое «склеивание» почти касающихся границ (5 см)
   final res = ops.shapes(_nn(_nn(g.buffer(0.05)).buffer(-0.05)));
