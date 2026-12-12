@@ -12,9 +12,15 @@ import '../geo/coords.dart';
 import '../geo/measure.dart';
 import '../geo/geom_ops.dart';
 import '../geo/split.dart';
+import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'elevation_screen.dart';
+import 'agro/journal_screen.dart';
+import 'agro/ndvi_screen.dart';
+import 'agro/weather_screen.dart';
+import 'agro/yield_screen.dart';
 import 'navigate_screen.dart';
+import 'slope_screen.dart';
 
 /// Карточка замера: название, группа, сезон, архив, цвет, заметка, фото,
 /// экспорт, навигация, профиль высот, разбивка на загонки, удаление.
@@ -347,7 +353,48 @@ class _RecordEditorState extends State<RecordEditor> {
                 AppBus.showOnMap(FieldAction([widget.record], kind: MapActionKind.cut));
               },
             ),
+          if (r.type == MeasureType.area)
+            OutlinedButton.icon(
+              icon: const Icon(Icons.landscape),
+              label: const Text('Уклоны'),
+              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => SlopeScreen(settings: s, field: r))),
+            ),
         ]),
+        if (r.type == MeasureType.area && !widget.isNew && s.agroTab) ...[
+          const SizedBox(height: 10),
+          Text('Агро', style: TextStyle(color: Agro.of(context).muted, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 4),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            if (s.agroJournal)
+              OutlinedButton.icon(
+                icon: const Icon(Icons.menu_book),
+                label: const Text('Журнал работ'),
+                onPressed: () => Navigator.push(
+                    context, MaterialPageRoute(builder: (_) => JournalScreen(settings: s, field: widget.record))),
+              ),
+            if (s.agroYield)
+              OutlinedButton.icon(
+                icon: const Icon(Icons.scale),
+                label: const Text('Урожай'),
+                onPressed: () => Navigator.push(
+                    context, MaterialPageRoute(builder: (_) => HarvestEditor(settings: s, field: widget.record))),
+              ),
+            if (s.agroNdvi)
+              OutlinedButton.icon(
+                icon: const Icon(Icons.satellite_alt),
+                label: const Text('NDVI'),
+                onPressed: () => Navigator.push(
+                    context, MaterialPageRoute(builder: (_) => NdviScreen(settings: s, field: widget.record))),
+              ),
+            if (s.agroWeather)
+              OutlinedButton.icon(
+                icon: const Icon(Icons.cloud),
+                label: const Text('Погода'),
+                onPressed: () => Navigator.push(
+                    context, MaterialPageRoute(builder: (_) => WeatherScreen(settings: s, field: widget.record))),
+              ),
+          ]),
+        ],
         const SizedBox(height: 16),
         TextField(
           controller: _name,

@@ -9,6 +9,7 @@ import 'fort_screen.dart';
 import 'navigate_screen.dart';
 import 'overlaps_screen.dart';
 import 'rotation_screen.dart';
+import 'slope_screen.dart';
 import 'tracker_screen.dart';
 import 'trash_screen.dart';
 
@@ -69,11 +70,18 @@ class ToolsScreen extends StatelessWidget {
           ]),
           const SectionHeader('Поля', icon: Icons.grass),
           grid([
+            if (!s.agroTab || !s.agroRotation)
+              ToolTile(
+                icon: Icons.autorenew,
+                title: 'Севооборот',
+                subtitle: 'План, оценка предшественников, рекомендации',
+                onTap: () => open(RotationScreen(settings: s)),
+              ),
             ToolTile(
-              icon: Icons.autorenew,
-              title: 'Севооборот',
-              subtitle: 'Культуры по годам и предупреждения',
-              onTap: () => open(RotationScreen(settings: s)),
+              icon: Icons.terrain,
+              title: 'Уклоны и склоны',
+              subtitle: 'Карта уклонов и экспозиции поля, перепад высот',
+              onTap: () => open(SlopeScreen(settings: s)),
             ),
             ToolTile(
               icon: Icons.layers,

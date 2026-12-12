@@ -34,6 +34,7 @@ import 'gps_average_dialog.dart';
 import 'navigate_screen.dart';
 import 'offline_screen.dart';
 import 'record_editor.dart';
+import 'slope_screen.dart';
 
 enum Mode { view, draw, gps, poi }
 
@@ -117,6 +118,7 @@ class _MapScreenState extends State<MapScreen> {
     AppBus.dataChanged.addListener(_reloadSaved);
     AppBus.fitPoints.addListener(_onFit);
     AppBus.calibrateLayers.addListener(_startCalibration);
+    AppBus.calibrateGps.addListener(_startGpsCalibration);
   }
 
   void _onFit() {
@@ -140,6 +142,7 @@ class _MapScreenState extends State<MapScreen> {
     AppBus.dataChanged.removeListener(_reloadSaved);
     AppBus.fitPoints.removeListener(_onFit);
     AppBus.calibrateLayers.removeListener(_startCalibration);
+    AppBus.calibrateGps.removeListener(_startGpsCalibration);
     _gpsSub?.cancel();
     _compassSub?.cancel();
     _compass?.dispose();
@@ -189,7 +192,7 @@ class _MapScreenState extends State<MapScreen> {
       _cutFor = null;
       _cutPts.clear();
       if (a.kind == MapActionKind.edit && r.type != MeasureType.poi) {
-        _editing = r;
+        _editing = r.copy();
         _kind = r.type;
         _mode = Mode.draw;
         _pts
@@ -308,6 +311,85 @@ class _MapScreenState extends State<MapScreen> {
       _push();
       _pts[i] = _mc.camera.center;
     });
+  }
+
+  double _nudgeStep = 1;
+
+  /// Сдвиг выбранной точки на [e]/[n] метров.
+  void _nudgeSelected(double e, double n) {
+    final i = _selected;
+    if (i == null || i >= _pts.length) return;
+    setState(() {
+      _push();
+      _pts[i] = ShiftedLayer.shift(_pts[i], e, n);
+    });
+  }
+
+  Widget _nudgePad() {
+    final a = Agro.of(context);
+    Widget b(IconData ic, double e, double n) => IconButton.filledTonal(
+          visualDensity: VisualDensity.compact,
+          onPressed: () => _nudgeSelected(e * _nudgeStep, n * _nudgeStep),
+          icon: Icon(ic),
+        );
+    return Container(
+      margin: const EdgeInsets.only(bottom: 4),
+      padding: const EdgeInsets.all(4),
+      decoration: BoxDecoration(border: Border.all(color: a.panelBorder), borderRadius: BorderRadius.circular(12)),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        Column(mainAxisSize: MainAxisSize.min, children: [
+          b(Icons.keyboard_arrow_up, 0, 1),
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            b(Icons.keyboard_arrow_left, -1, 0),
+            const SizedBox(width: 30),
+            b(Icons.keyboard_arrow_right, 1, 0),
+          ]),
+          b(Icons.keyboard_arrow_down, 0, -1),
+        ]),
+        const SizedBox(width: 6),
+        Column(mainAxisSize: MainAxisSize.min, children: [
+          Text('Сдвиг точки', style: TextStyle(color: a.onMapPanel, fontSize: 12)),
+          for (final st in [0.2, 1.0, 5.0])
+            ChoiceChip(
+              visualDensity: VisualDensity.compact,
+              label: Text('${st == 0.2 ? '0,2' : st.toStringAsFixed(0)} м'),
+              selected: _nudgeStep == st,
+              onSelected: (_) => setState(() => _nudgeStep = st),
+            ),
+        ]),
+      ]),
+    );
+  }
+
+  /// Для полей из нескольких частей: какую часть сейчас править.
+  Widget _partSwitcher() {
+    final e = _editing!;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Wrap(spacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+        Text('Часть:', style: TextStyle(color: Agro.of(context).onMapPanel)),
+        const ChoiceChip(label: Text('текущая'), selected: true, onSelected: null),
+        for (var k = 0; k < e.parts.length; k++)
+          ActionChip(
+            label: Text('${k + 2}'),
+            onPressed: () => setState(() {
+              // меняем местами: текущая правка уходит в части, выбранная часть — в правку
+              final cur = FieldPart(List.of(_pts), _holes.map((h) => List.of(h)).toList());
+              final next = e.parts[k];
+              e.parts[k] = cur;
+              _pts
+                ..clear()
+                ..addAll(next.outer);
+              _holes
+                ..clear()
+                ..addAll(next.holes.map((h) => List<LatLng>.of(h)));
+              _history.clear();
+              _selected = null;
+              _selHole = null;
+            }),
+          ),
+      ]),
+    );
   }
 
   void _clear() {
@@ -1088,8 +1170,8 @@ class _MapScreenState extends State<MapScreen> {
         final sel = _selected == i;
         out.add(Marker(
           point: _pts[i],
-          width: 38,
-          height: 38,
+          width: _s.cabMode ? 56.0 : 38.0,
+          height: _s.cabMode ? 56.0 : 38.0,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () {
@@ -1104,7 +1186,28 @@ class _MapScreenState extends State<MapScreen> {
                 _cardOpen = true;
               });
             },
-            onLongPress: () => setState(() => _selected = i),
+            // долгое нажатие и вести — надёжное перетаскивание, даже если карта перехватывает жест
+            onLongPressStart: (_) {
+              _haptic(true);
+              setState(() {
+                _push();
+                _dragIndex = i;
+                _selected = i;
+                _cardOpen = true;
+              });
+            },
+            onLongPressMoveUpdate: (d) {
+              final ll = _globalToLatLng(d.globalPosition);
+              if (ll != null && _dragIndex != null) setState(() => _pts[_dragIndex!] = ll);
+            },
+            onLongPressEnd: (_) {
+              final i0 = _dragIndex;
+              if (i0 != null && i0 < _pts.length) {
+                final others = [for (var k = 0; k < _pts.length; k++) if (k != i0) _pts[k]];
+                setState(() => _pts[i0] = _snap(_pts[i0], extra: others));
+              }
+              setState(() => _dragIndex = null);
+            },
             onPanStart: (_) => setState(() {
               _push();
               _dragIndex = i;
@@ -1127,8 +1230,8 @@ class _MapScreenState extends State<MapScreen> {
             child: Center(
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 150),
-                width: sel ? 24 : (i == 0 ? 20 : 15),
-                height: sel ? 24 : (i == 0 ? 20 : 15),
+                width: (sel ? 24.0 : (i == 0 ? 20.0 : 15.0)) * (_s.cabMode ? 1.4 : 1.0),
+                height: (sel ? 24.0 : (i == 0 ? 20.0 : 15.0)) * (_s.cabMode ? 1.4 : 1.0),
                 decoration: BoxDecoration(
                   color: sel ? Colors.orange : (i == 0 ? Colors.red : Colors.white),
                   shape: BoxShape.circle,
@@ -1454,9 +1557,11 @@ class _MapScreenState extends State<MapScreen> {
                 ],
                 if (_pts.length >= 5 && !_recording) btn(Icons.auto_fix_high, 'Обработать трек', _trackTools),
                 if (_selected != null) ...[
+                  _nudgePad(),
                   btn(Icons.remove_circle_outline, 'Удалить точку', _removeSelected),
-                  if (_s.smartMarker) btn(Icons.center_focus_strong, 'В прицел', _moveSelectedToCenter),
+                  btn(Icons.center_focus_strong, 'В центр карты', _moveSelectedToCenter),
                 ],
+                if (_editing != null && _editing!.parts.isNotEmpty && !_recording) _partSwitcher(),
                 if (isArea && _pts.length >= 3 && !_recording)
                   btn(Icons.layers_clear, 'Вырез', () => setState(() {
                         _holeMode = true;
@@ -1530,7 +1635,14 @@ class _MapScreenState extends State<MapScreen> {
             setState(() => _picked = _saved.where((e) => e.id == f.id).firstOrNull);
           }),
           if (f.type != MeasureType.poi)
-            act(Icons.edit, 'Контур', () => _applyAction(FieldAction([f], edit: true))),
+            act(Icons.edit_location_alt, 'Двигать точки', () {
+              _applyAction(FieldAction([f], edit: true));
+              toast(context, 'Тяните точку или долго нажмите и ведите. Выберите точку — появятся стрелки для точного сдвига');
+            }),
+          if (f.type == MeasureType.poi)
+            act(Icons.open_with, 'Перенести в центр', () => _movePoi(f)),
+          if (f.type == MeasureType.area && _s.cadastre != CadastreSource.none && _s.cadastreCompare)
+            act(Icons.account_balance, 'Кадастр', () => _compareCadastre(f)),
           if (f.type == MeasureType.area)
             act(Icons.content_cut, 'Разрезать', () => _applyAction(FieldAction([f], kind: MapActionKind.cut))),
           act(Icons.navigation, 'Навигация', () => Navigator.push(
@@ -1539,9 +1651,65 @@ class _MapScreenState extends State<MapScreen> {
                   builder: (_) => NavigateScreen(
                       target: f.type == MeasureType.poi ? f.points.first : f.center, targetName: f.name, settings: _s)))),
           if (f.type == MeasureType.area) act(Icons.social_distance, 'До границы', () => _distanceTo(f)),
+          if (f.type == MeasureType.area)
+            act(Icons.terrain, 'Уклоны', () => Navigator.push(
+                context, MaterialPageRoute(builder: (_) => SlopeScreen(settings: _s, field: f)))),
         ]),
       ),
     ]);
+  }
+
+  /// Перенос метки в центр карты (прицел).
+  Future<void> _movePoi(FieldRecord f) async {
+    final c = _mc.camera.center;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Перенести «${f.name}»?'),
+        content: Text('Метка встанет в центр карты (под прицел), сдвиг ${_distance(f.points.first, c).toStringAsFixed(1)} м.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Перенести')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final r = f.copy()
+      ..points = [c]
+      ..updated = DateTime.now();
+    await FieldStore.upsert(r);
+    await _reloadSaved();
+    AppBus.changed();
+    if (mounted) setState(() => _picked = _saved.where((e) => e.id == f.id).firstOrNull);
+  }
+
+  /// Сравнение поля с кадастровым участком под его центром.
+  Future<void> _compareCadastre(FieldRecord f) async {
+    setState(() => _loadingInfo = true);
+    ParcelInfo? info;
+    String? err;
+    try {
+      info = await fetchParcelInfo(_s.cadastre, _s.gov4c, f.center, math.max(_mc.camera.zoom, 15.0));
+    } catch (e) {
+      err = '$e';
+    }
+    if (!mounted) return;
+    setState(() => _loadingInfo = false);
+    if (info?.outline == null) {
+      toast(context, err ?? 'Под центром поля нет участка в выбранном кадастре');
+      return;
+    }
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CompareScreen(
+          settings: _s,
+          parcel: info!,
+          fields: _saved.where((x) => x.type == MeasureType.area).toList(),
+          initial: f,
+        ),
+      ),
+    );
   }
 
   Future<void> _distanceTo(FieldRecord f) async {
@@ -1772,6 +1940,7 @@ class _MapScreenState extends State<MapScreen> {
             for (final l in act.base) _shifted(_baseKey, l.layer),
             if (act.custom != null) _shifted(_customKey, Opacity(opacity: _s.opacity, child: act.custom!.layer)),
             if (act.cadastre != null) _shifted(_cadKey, Opacity(opacity: _s.opacity, child: act.cadastre!.layer)),
+            if (_s.themeMode == 4) IgnorePointer(child: Container(color: Colors.black.withValues(alpha: .35))),
             if (_s.fortEnabled && _s.fortShowZones) ..._fortZonesLayers(),
             PolygonLayer(polygons: polygons),
             PolylineLayer(polylines: polylines),
@@ -1795,14 +1964,14 @@ class _MapScreenState extends State<MapScreen> {
                   ),
                 ),
               ..._editMarkers(),
-              if (_me != null)
+              if (_meShown != null)
                 Marker(
-                  point: _me!,
-                  width: 24,
-                  height: 24,
+                  point: _meShown!,
+                  width: _calibKey == 'gps' ? 34.0 : 24.0,
+                  height: _calibKey == 'gps' ? 34.0 : 24.0,
                   child: Container(
                     decoration: BoxDecoration(
-                      color: Colors.blue,
+                      color: _calibKey == 'gps' ? Colors.orange : Colors.blue,
                       shape: BoxShape.circle,
                       border: Border.all(color: Colors.white, width: 3),
                       boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 4)],
@@ -1913,7 +2082,10 @@ class _MapScreenState extends State<MapScreen> {
         Positioned(
           right: 10,
           bottom: (showMeasure || picked != null) ? (_cardOpen ? 230 : 170) : 16,
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
+          child: Transform.scale(
+            scale: _s.cabMode ? 1.25 : 1.0,
+            alignment: Alignment.bottomRight,
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.end, children: [
             if (_mode == Mode.gps) ...[
               FloatingActionButton.extended(
                 heroTag: 'rec',
@@ -1982,6 +2154,7 @@ class _MapScreenState extends State<MapScreen> {
               child: const Icon(Icons.my_location),
             ),
           ]),
+          ),
         ),
         if (_s.miniMap)
           Positioned(
@@ -2033,6 +2206,45 @@ class _MapScreenState extends State<MapScreen> {
   String get _cadKey =>
       'cad${_s.cadastre.index}${_s.cadastre == CadastreSource.gov4c ? '_${_s.gov4cDistrict}' : ''}';
 
+  // калибровка GPS перетаскиванием: исходная точка и поправка на момент начала
+  LatLng? _gpsBase;
+  double _gpsE0 = 0, _gpsN0 = 0;
+
+  LatLng? get _meShown {
+    if (_calibKey == 'gps' && _gpsBase != null) {
+      return ShiftedLayer.shift(_gpsBase!, _s.gpsCalibE - _gpsE0, _s.gpsCalibN - _gpsN0);
+    }
+    return _me;
+  }
+
+  Future<void> _startGpsCalibration() async {
+    if (!await _ensurePermission()) return;
+    GpsFix? f;
+    try {
+      f = await PositionService.instance.current();
+    } catch (e) {
+      if (mounted) toast(context, 'Нет координат GPS: $e');
+      return;
+    }
+    if (f == null || !mounted) return;
+    final p = LatLng(f.lat, f.lon);
+    setState(() {
+      _gpsBase = p;
+      _gpsE0 = _s.gpsCalibOn ? _s.gpsCalibE : 0;
+      _gpsN0 = _s.gpsCalibOn ? _s.gpsCalibN : 0;
+      if (!_s.gpsCalibOn) {
+        _s.gpsCalibE = 0;
+        _s.gpsCalibN = 0;
+      }
+      _s.gpsCalibOn = true;
+      _me = p;
+      _calibKey = 'gps';
+      _calibTitle = 'точка GPS';
+      _picked = null;
+    });
+    _mc.move(p, math.max(_mc.camera.zoom, 18.0));
+  }
+
   Widget _shifted(String key, Widget child) {
     final o = _s.layerOffsets[key];
     if (o == null) return child;
@@ -2042,6 +2254,13 @@ class _MapScreenState extends State<MapScreen> {
   void _nudge(double east, double north) {
     final k = _calibKey;
     if (k == null) return;
+    if (k == 'gps') {
+      setState(() {
+        _s.gpsCalibE += east;
+        _s.gpsCalibN += north;
+      });
+      return;
+    }
     final o = _s.layerOffsets[k] ?? [0.0, 0.0];
     setState(() => _s.layerOffsets[k] = [o[0] + east, o[1] + north]);
   }
@@ -2052,6 +2271,7 @@ class _MapScreenState extends State<MapScreen> {
       (_baseKey, 'Подложка: ${baseMapNames[_s.baseMap]}'),
       if (act.cadastre != null) (_cadKey, act.cadastre!.title),
       if (act.custom != null) (_customKey, 'Свой слой: ${act.custom!.title}'),
+      ('gps', 'Точка GPS — перетащить на ориентир'),
     ];
     if (!mounted) return;
     final pick = targets.length == 1
@@ -2067,6 +2287,10 @@ class _MapScreenState extends State<MapScreen> {
             ),
           );
     if (pick == null) return;
+    if (pick.$1 == 'gps') {
+      _startGpsCalibration();
+      return;
+    }
     setState(() {
       _calibKey = pick.$1;
       _calibTitle = pick.$2;
@@ -2076,7 +2300,8 @@ class _MapScreenState extends State<MapScreen> {
 
   Widget _calibPanel() {
     final a = Agro.of(context);
-    final o = _s.layerOffsets[_calibKey] ?? [0.0, 0.0];
+    final gps = _calibKey == 'gps';
+    final o = gps ? [_s.gpsCalibE, _s.gpsCalibN] : (_s.layerOffsets[_calibKey] ?? [0.0, 0.0]);
     String f(double v) => '${v >= 0 ? '+' : '−'}${v.abs().toStringAsFixed(1)} м';
     Widget arrow(IconData i, double e, double n) => IconButton.filledTonal(
           onPressed: () => _nudge(e * _calibStep, n * _calibStep),
@@ -2085,8 +2310,13 @@ class _MapScreenState extends State<MapScreen> {
     return _panel(
       child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         Text('Калибровка: $_calibTitle', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
-        Text('Двигайте снимок пальцем, пока он не совпадёт с вашими полями и точками GPS. '
-            'Стрелки — точная подстройка.', style: TextStyle(color: a.muted, fontSize: 12)),
+        Text(
+            gps
+                ? 'Встаньте на заметный ориентир (угол поля, столб, перекрёсток дорог) и перетащите оранжевую '
+                    'точку на это место на снимке. Стрелки — точная подстройка. Снимок должен быть откалиброван заранее.'
+                : 'Двигайте снимок пальцем, пока он не совпадёт с вашими полями и точками GPS. '
+                    'Стрелки — точная подстройка.',
+            style: TextStyle(color: a.muted, fontSize: 12)),
         const SizedBox(height: 6),
         Row(children: [
           Expanded(child: Text('Восток ${f(o[0])}\nСевер ${f(o[1])}', style: const TextStyle(fontWeight: FontWeight.w600))),
@@ -2100,23 +2330,45 @@ class _MapScreenState extends State<MapScreen> {
             arrow(Icons.keyboard_arrow_down, 0, -1),
           ]),
         ]),
-        Wrap(spacing: 6, children: [
+        Wrap(spacing: 6, crossAxisAlignment: WrapCrossAlignment.center, children: [
           for (final st in [0.2, 1.0, 5.0])
             ChoiceChip(label: Text('шаг ${st == 0.2 ? '0,2' : st.toStringAsFixed(0)} м'), selected: _calibStep == st,
                 onSelected: (_) => setState(() => _calibStep = st)),
+          IconButton(
+            tooltip: 'Приблизить',
+            onPressed: () => _mc.move(_mc.camera.center, math.min(_mc.camera.zoom + 1, 21.0)),
+            icon: const Icon(Icons.zoom_in),
+          ),
+          IconButton(
+            tooltip: 'Отдалить',
+            onPressed: () => _mc.move(_mc.camera.center, math.max(_mc.camera.zoom - 1, 3.0)),
+            icon: const Icon(Icons.zoom_out),
+          ),
         ]),
         const SizedBox(height: 6),
         Row(children: [
           TextButton(
-            onPressed: () => setState(() => _s.layerOffsets.remove(_calibKey)),
+            onPressed: () => setState(() {
+              if (gps) {
+                _s.gpsCalibE = 0;
+                _s.gpsCalibN = 0;
+              } else {
+                _s.layerOffsets.remove(_calibKey);
+              }
+            }),
             child: const Text('Сброс'),
           ),
           const Spacer(),
           FilledButton.icon(
             onPressed: () {
+              if (gps) {
+                _me = _meShown;
+                _s.gpsCalibOn = _s.gpsCalibE != 0 || _s.gpsCalibN != 0;
+                _gpsBase = null;
+              }
               _s.save();
               setState(() => _calibKey = null);
-              toast(context, 'Смещение сохранено');
+              toast(context, gps ? 'Поправка GPS сохранена' : 'Смещение сохранено');
             },
             icon: const Icon(Icons.check),
             label: const Text('Готово'),

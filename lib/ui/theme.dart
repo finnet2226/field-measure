@@ -285,3 +285,53 @@ ThemeData buildTheme(AgroStyle style, {bool large = false}) {
         : null,
   );
 }
+
+
+/// Ночная тема для кабины: тёмный фон, тёплые приглушённые акценты (не слепят в темноте).
+ThemeData buildNightTheme({bool large = false}) {
+  final t = buildTheme(AgroStyle.glass, large: large);
+  const ext = Agro(
+    style: AgroStyle.glass,
+    panel: Color(0xD90B130E),
+    panelBorder: Color(0x40FFB74D),
+    topBar: Color(0x80FFB74D),
+    accent: Color(0xFFFFB74D),
+    gold: Color(0xFFFFCA28),
+    muted: Color(0xFFB8AE98),
+    good: Color(0xFF9CCC65),
+    bad: Color(0xFFEF9A9A),
+    mapPanel: Color(0xEB080E0A),
+    onMapPanel: Color(0xFFFFE6C8),
+  );
+  return t.copyWith(
+    scaffoldBackgroundColor: const Color(0xFF050A07),
+    colorScheme: t.colorScheme.copyWith(
+      primary: const Color(0xFFFFB74D),
+      onPrimary: const Color(0xFF1F1400),
+      secondary: const Color(0xFFFFCA28),
+      surface: const Color(0xFF0B140E),
+      onSurface: const Color(0xFFFFE6C8),
+    ),
+    extensions: const [ext],
+    appBarTheme: t.appBarTheme.copyWith(
+      backgroundColor: const Color(0xFF0A120D),
+      shape: const Border(bottom: BorderSide(color: Color(0x80FFB74D), width: 1)),
+    ),
+    navigationBarTheme: t.navigationBarTheme.copyWith(
+      backgroundColor: const Color(0xFF070D09),
+      indicatorColor: const Color(0x40FFB74D),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        backgroundColor: const Color(0xFFFFB74D),
+        foregroundColor: const Color(0xFF1F1400),
+        minimumSize: Size(64, large ? 54 : 46),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+      ),
+    ),
+    floatingActionButtonTheme: t.floatingActionButtonTheme.copyWith(
+      backgroundColor: const Color(0xFFFFB74D),
+      foregroundColor: const Color(0xFF1F1400),
+    ),
+  );
+}

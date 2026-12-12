@@ -5,7 +5,17 @@ import 'package:latlong2/latlong.dart';
 
 import '../data/secure.dart';
 import '../data/storage.dart';
+import '../geo/poly.dart';
+import '../gps/position.dart';
 import 'fort_client.dart';
+
+/// Событие по технике (выезд с поля, долгая стоянка).
+class FortEvent {
+  final DateTime time;
+  final String vehicle;
+  final String text;
+  FortEvent(this.time, this.vehicle, this.text);
+}
 
 /// Трек техники, показанный на карте.
 class FortTrackView {
@@ -35,6 +45,12 @@ class FortService {
   final zones = ValueNotifier<List<FortZone>>([]);
   final tracks = ValueNotifier<List<FortTrackView>>([]);
   final status = ValueNotifier<String>('');
+  final events = ValueNotifier<List<FortEvent>>([]);
+  List<FieldRecord>? _fields;
+  DateTime _fieldsAt = DateTime(2000);
+  final _lastField = <String, String?>{};
+  final _stillSince = <String, DateTime>{};
+  final _stopNotified = <String>{};
   Timer? _timer;
   FortClient? _client;
   String _sig = '';
@@ -66,7 +82,7 @@ class FortService {
       status.value = '';
       return;
     }
-    if (settings.fortShowOnMap && settings.fortVehicles.isNotEmpty) {
+    if ((settings.fortShowOnMap || settings.fortAlerts) && settings.fortVehicles.isNotEmpty) {
       refresh();
       _timer = Timer.periodic(Duration(seconds: settings.fortRefreshSec.clamp(15, 600)), (_) => refresh());
     } else {
@@ -90,12 +106,75 @@ class FortService {
         }
       }
       positions.value = out;
+      if (settings.fortAlerts) {
+        try {
+          await _checkAlerts(out);
+        } catch (_) {}
+      }
       final now = DateTime.now();
       status.value = 'Обновлено ${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
     } catch (e) {
       status.value = 'Fort Monitor: $e';
     } finally {
       _busy = false;
+    }
+  }
+
+  /// Поля текущего сезона для проверки «на каком поле техника».
+  Future<List<FieldRecord>> _seasonFields() async {
+    if (_fields == null || DateTime.now().difference(_fieldsAt).inMinutes >= 5) {
+      _fields = (await FieldStore.load())
+          .where((f) => f.type == MeasureType.area && !f.archived && f.season == settings.currentSeason)
+          .toList();
+      _fieldsAt = DateTime.now();
+    }
+    return _fields!;
+  }
+
+  /// Сбросить кэш полей (после правки замеров).
+  void fieldsChanged() => _fields = null;
+
+  void _event(FortVehicle v, String text) {
+    final e = FortEvent(DateTime.now(), v.name, text);
+    events.value = [e, ...events.value].take(100).toList();
+    NativeBridge.notify(v.name, text, id: v.id.hashCode & 0x7fffffff);
+  }
+
+  Future<void> _checkAlerts(Map<String, FortState> st) async {
+    final fields = await _seasonFields();
+    String name(String? id) => fields.where((f) => f.id == id).map((f) => f.name).firstOrNull ?? 'поле';
+    final now = DateTime.now();
+    for (final v in settings.fortVehicles) {
+      final s = st[v.id];
+      final p = s?.p;
+      if (s == null || p == null) continue;
+      // данные устарели больше чем на 30 минут — не судим
+      if (s.time != null && now.difference(s.time!).inMinutes > 30) continue;
+      final f = fields.where((x) => x.allParts.any((part) => pointInField(p, part.outer, part.holes))).firstOrNull;
+      final known = _lastField.containsKey(v.id);
+      final prev = _lastField[v.id];
+      _lastField[v.id] = f?.id;
+      if (settings.fortAlertLeave && known && prev != f?.id) {
+        if (prev != null && f == null) {
+          _event(v, 'Выехал с поля «${name(prev)}»');
+        } else if (prev != null && f != null) {
+          _event(v, 'Переехал с поля «${name(prev)}» на «${f.name}»');
+        } else if (prev == null && f != null) {
+          _event(v, 'Заехал на поле «${f.name}»');
+        }
+      }
+      if (settings.fortAlertStopMin > 0) {
+        if ((s.speed ?? 0) <= 1) {
+          final since = _stillSince.putIfAbsent(v.id, () => now);
+          final mins = now.difference(since).inMinutes;
+          if (mins >= settings.fortAlertStopMin && _stopNotified.add(v.id)) {
+            _event(v, 'Стоит $mins мин${f == null ? '' : ' на поле «${f.name}»'}');
+          }
+        } else {
+          _stillSince.remove(v.id);
+          _stopNotified.remove(v.id);
+        }
+      }
     }
   }
 

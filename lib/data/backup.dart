@@ -6,6 +6,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../agro/agro_store.dart';
 import 'export.dart' show isDesktop;
 import 'storage.dart';
 
@@ -32,6 +33,8 @@ Future<String?> createBackup(AppSettings settings) async {
   }
   final data = utf8.encode(jsonEncode({'version': 2, 'created': DateTime.now().toIso8601String(), 'fields': out}));
   arch.addFile(ArchiveFile('data.json', data.length, data));
+  final ag = utf8.encode(await AgroStore.exportJson());
+  arch.addFile(ArchiveFile('agro.json', ag.length, ag));
   final st = utf8.encode(jsonEncode(settings.toJson()));
   arch.addFile(ArchiveFile('settings.json', st.length, st));
   final List<int>? zip = ZipEncoder().encode(arch);
@@ -96,6 +99,12 @@ Future<RestoreResult?> restoreBackup(AppSettings settings, {required bool replac
     await FieldStore.saveAll(recs);
   } else {
     await FieldStore.upsertAll(recs);
+  }
+  final af = find('agro.json');
+  if (af != null) {
+    try {
+      await AgroStore.importJson(utf8.decode(af.content as List<int>), replace: replace);
+    } catch (_) {}
   }
   var st = false;
   final sf = find('settings.json');

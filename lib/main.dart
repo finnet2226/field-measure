@@ -6,7 +6,9 @@ import 'data/storage.dart';
 import 'fort/fort_service.dart';
 import 'gps/position.dart';
 import 'map/tiles.dart';
+import 'screens/agro/agro_screen.dart';
 import 'screens/fields_screen.dart';
+import 'screens/onboarding_screen.dart';
 import 'screens/lock_screen.dart';
 import 'screens/map_screen.dart';
 import 'screens/settings_screen.dart';
@@ -20,6 +22,7 @@ Future<void> main() async {
   PositionService.instance.settings = settings;
   FortService.instance.settings = settings;
   FortService.instance.reconfigure();
+  AppBus.dataChanged.addListener(FortService.instance.fieldsChanged);
   final locked = settings.lockEnabled && await Secure.hasPin();
   runApp(FieldMeasureApp(settings: settings, locked: locked));
 }
@@ -51,11 +54,12 @@ class _FieldMeasureAppState extends State<FieldMeasureApp> {
     return ValueListenableBuilder<int>(
       valueListenable: AppSettings.appearance,
       builder: (context, _, __) {
-        final light = buildTheme(s.themeMode == 3 ? AgroStyle.sun : AgroStyle.field, large: s.largeUi);
-        final dark = buildTheme(AgroStyle.glass, large: s.largeUi);
+        final large = s.largeUi || s.cabMode;
+        final light = buildTheme(s.themeMode == 3 ? AgroStyle.sun : AgroStyle.field, large: large);
+        final dark = s.themeMode == 4 ? buildNightTheme(large: large) : buildTheme(AgroStyle.glass, large: large);
         final mode = switch (s.themeMode) {
           1 || 3 => ThemeMode.light,
-          2 => ThemeMode.dark,
+          2 || 4 => ThemeMode.dark,
           _ => ThemeMode.system,
         };
         return MaterialApp(
@@ -65,10 +69,10 @@ class _FieldMeasureAppState extends State<FieldMeasureApp> {
           darkTheme: dark,
           themeMode: mode,
           builder: (context, child) {
-            if (!s.largeUi) return child!;
+            if (!s.largeUi && !s.cabMode) return child!;
             final mq = MediaQuery.of(context);
             return MediaQuery(
-              data: mq.copyWith(textScaler: TextScaler.linear(mq.textScaler.scale(1) * 1.2)),
+              data: mq.copyWith(textScaler: TextScaler.linear(mq.textScaler.scale(1) * (s.cabMode ? 1.25 : 1.2))),
               child: child!,
             );
           },
@@ -78,7 +82,14 @@ class _FieldMeasureAppState extends State<FieldMeasureApp> {
                 ? const SplashScreen(key: ValueKey('splash'))
                 : _locked
                     ? LockScreen(key: const ValueKey('lock'), settings: s, onUnlocked: () => setState(() => _locked = false))
-                    : HomeShell(key: const ValueKey('home'), settings: s),
+                    : !s.onboardingDone
+                        ? OnboardingScreen(
+                            key: const ValueKey('intro'),
+                            onDone: () async {
+                              s.onboardingDone = true;
+                              await s.save();
+                            })
+                        : HomeShell(key: const ValueKey('home'), settings: s),
           ),
         );
       },
@@ -117,40 +128,87 @@ class SplashScreen extends StatelessWidget {
       );
 }
 
-/// Главный экран с нижними вкладками.
+/// Главный экран: вкладки внизу (телефон) или боковая панель (планшет, широкий экран).
 class HomeShell extends StatelessWidget {
   final AppSettings settings;
   const HomeShell({super.key, required this.settings});
 
+  static const _all = <int, (IconData, IconData, String)>{
+    0: (Icons.map_outlined, Icons.map, 'Карта'),
+    1: (Icons.grass_outlined, Icons.grass, 'Замеры'),
+    4: (Icons.eco_outlined, Icons.eco, 'Агро'),
+    2: (Icons.handyman_outlined, Icons.handyman, 'Инструменты'),
+    3: (Icons.settings_outlined, Icons.settings, 'Настройки'),
+  };
+
   @override
   Widget build(BuildContext context) {
+    // порядок на экране: Карта, Замеры, [Агро], Инструменты, Настройки; номер вкладки (AppBus.tab) не меняется
+    final order = [0, 1, if (settings.agroTab) 4, 2, 3];
     return ValueListenableBuilder<int>(
       valueListenable: AppBus.tab,
-      builder: (context, tab, _) => PopScope(
-        canPop: tab == 0,
-        onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) AppBus.tab.value = 0;
-        },
-        child: Scaffold(
-          body: IndexedStack(index: tab, children: [
-            MapScreen(settings: settings),
-            FieldsScreen(settings: settings),
-            ToolsScreen(settings: settings),
-            SettingsScreen(settings: settings),
-          ]),
-          bottomNavigationBar: NavigationBar(
-            selectedIndex: tab,
-            onDestinationSelected: (i) => AppBus.tab.value = i,
-            labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-            destinations: const [
-              NavigationDestination(icon: Icon(Icons.map_outlined), selectedIcon: Icon(Icons.map), label: 'Карта'),
-              NavigationDestination(icon: Icon(Icons.grass_outlined), selectedIcon: Icon(Icons.grass), label: 'Замеры'),
-              NavigationDestination(icon: Icon(Icons.handyman_outlined), selectedIcon: Icon(Icons.handyman), label: 'Инструменты'),
-              NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Настройки'),
-            ],
-          ),
-        ),
-      ),
+      builder: (context, tab, _) {
+        if (!order.contains(tab)) {
+          WidgetsBinding.instance.addPostFrameCallback((_) => AppBus.tab.value = 0);
+          tab = 0;
+        }
+        final sel = order.indexOf(tab);
+        final wide = MediaQuery.of(context).size.width >= 840;
+        final body = IndexedStack(index: tab, children: [
+          MapScreen(settings: settings),
+          FieldsScreen(settings: settings),
+          ToolsScreen(settings: settings),
+          SettingsScreen(settings: settings),
+          settings.agroTab ? AgroScreen(settings: settings) : const SizedBox.shrink(),
+        ]);
+        return PopScope(
+          canPop: tab == 0,
+          onPopInvokedWithResult: (didPop, _) {
+            if (!didPop) AppBus.tab.value = 0;
+          },
+          child: wide
+              ? Scaffold(
+                  body: Row(children: [
+                    NavigationRail(
+                      selectedIndex: sel,
+                      onDestinationSelected: (i) => AppBus.tab.value = order[i],
+                      labelType: NavigationRailLabelType.all,
+                      leading: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: Image.asset('assets/logo_round.png', width: 44),
+                        ),
+                      ),
+                      destinations: [
+                        for (final i in order)
+                          NavigationRailDestination(
+                            icon: Icon(_all[i]!.$1),
+                            selectedIcon: Icon(_all[i]!.$2),
+                            label: Text(_all[i]!.$3),
+                          ),
+                      ],
+                    ),
+                    const VerticalDivider(width: 1),
+                    Expanded(child: body),
+                  ]),
+                )
+              : Scaffold(
+                  body: body,
+                  bottomNavigationBar: NavigationBar(
+                    selectedIndex: sel,
+                    onDestinationSelected: (i) => AppBus.tab.value = order[i],
+                    labelBehavior: order.length > 4
+                        ? NavigationDestinationLabelBehavior.onlyShowSelected
+                        : NavigationDestinationLabelBehavior.alwaysShow,
+                    destinations: [
+                      for (final i in order)
+                        NavigationDestination(icon: Icon(_all[i]!.$1), selectedIcon: Icon(_all[i]!.$2), label: _all[i]!.$3),
+                    ],
+                  ),
+                ),
+        );
+      },
     );
   }
 }

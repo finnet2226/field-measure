@@ -45,6 +45,8 @@ class SettingsScreen extends StatelessWidget {
       body: AgroBackground(
         child: ListView(padding: const EdgeInsets.all(14), children: [
           item(Icons.palette, 'Оформление', 'Тема, крупный интерфейс, карточка замера', () => _Page('Оформление', s, _appearance)),
+          item(Icons.eco, 'Агро', s.agroTab ? 'Вкладка включена: журнал, урожай, NDVI, севооборот, погода' : 'Вкладка скрыта',
+              () => _Page('Агро', s, _agro)),
           item(Icons.straighten, 'Единицы и координаты', 'га, сотки, акры; градусы, UTM', () => _Page('Единицы и координаты', s, _units)),
           item(Icons.map, 'Карта', 'Умный маркер, привязка, подписи, мини-карта', () => _Page('Карта', s, _map)),
           item(Icons.tune, 'Калибровка', 'Поправка GPS, смещение снимков и кадастра, компас', () => _CalibPage(settings: s)),
@@ -66,7 +68,7 @@ class SettingsScreen extends StatelessWidget {
             child: Column(children: [
               ClipRRect(borderRadius: BorderRadius.circular(16), child: Image.asset('assets/logo_round.png', width: 72)),
               const SizedBox(height: 6),
-              const Text('Замер полей · версия 4.3', style: TextStyle(fontWeight: FontWeight.w600)),
+              const Text('Замер полей · версия 4.4', style: TextStyle(fontWeight: FontWeight.w600)),
               const SizedBox(height: 2),
               Text('Разработано К(Ф)Х Осёнов', style: TextStyle(color: Agro.of(context).muted)),
             ]),
@@ -123,6 +125,7 @@ List<Widget> _appearance(BuildContext c, AppSettings s, void Function(VoidCallba
         (1, 'Поле (светлая)', 'Белые карточки, зелёная шапка — как в «Автовесах» на телефоне', Icons.light_mode),
         (2, 'Стекло (тёмная)', 'Полупрозрачные панели на фоне поля — как в «Автовесах» на ПК', Icons.dark_mode),
         (3, 'Солнце', 'Максимальная контрастность для яркого солнца', Icons.wb_sunny),
+        (4, 'Ночь', 'Тёмная, тёплые приглушённые цвета и притемнённая карта — не слепит в кабине', Icons.nightlight),
       ])
         RadioListTile<int>(
           contentPadding: EdgeInsets.zero,
@@ -134,11 +137,45 @@ List<Widget> _appearance(BuildContext c, AppSettings s, void Function(VoidCallba
           onChanged: (v) => set(() => s.themeMode = v ?? 0),
         ),
       const SectionHeader('Удобство', icon: Icons.touch_app),
+      _switch('Режим «Кабина»', 'Крупные кнопки и точки контура, увеличенный шрифт — для работы в тракторе и в перчатках',
+          s.cabMode, (v) => set(() => s.cabMode = v)),
       _switch('Крупный интерфейс', 'Большие кнопки и шрифт — для работы в перчатках и в технике', s.largeUi,
           (v) => set(() => s.largeUi = v)),
       _switch('Плавающая карточка замера', 'Выключите — карточка прилипнет к низу экрана', s.floatingCard,
           (v) => set(() => s.floatingCard = v)),
       _switch('Вибрация', 'При добавлении точки, привязке и замыкании контура', s.haptics, (v) => set(() => s.haptics = v)),
+    ];
+
+// ---------------- Агро ----------------
+List<Widget> _agro(BuildContext c, AppSettings s, void Function(VoidCallback) set) => [
+      _hint('Агрономические разделы собраны на отдельной вкладке «Агро» и не мешают работе с картой. '
+          'Ненужное можно скрыть.'),
+      _switch('Вкладка «Агро»', 'Показывать вкладку внизу экрана', s.agroTab, (v) => set(() => s.agroTab = v)),
+      if (s.agroTab) ...[
+        const SectionHeader('Разделы', icon: Icons.view_module),
+        _switch('Журнал работ', 'Посев, обработки, удобрения, СЗР, уборка по каждому полю', s.agroJournal,
+            (v) => set(() => s.agroJournal = v)),
+        _switch('Урожайность', 'По зачётному весу рейсов или вручную', s.agroYield, (v) => set(() => s.agroYield = v)),
+        _switch('Спутник NDVI', 'Снимки Sentinel-2, зоны продуктивности, карты-задания', s.agroNdvi,
+            (v) => set(() => s.agroNdvi = v)),
+        _switch('Севооборот', 'План, оценка предшественников, рекомендации', s.agroRotation,
+            (v) => set(() => s.agroRotation = v)),
+        _switch('Погода', 'Прогноз, окна опрыскивания, сумма температур', s.agroWeather, (v) => set(() => s.agroWeather = v)),
+        if (s.agroNdvi) ...[
+          const SectionHeader('Снимки', icon: Icons.satellite_alt),
+          Text('Брать снимки с облачностью до ${s.ndviCloudMax}%'),
+          Slider(
+            value: s.ndviCloudMax.toDouble(),
+            min: 10,
+            max: 80,
+            divisions: 14,
+            label: '${s.ndviCloudMax}%',
+            onChanged: (v) => set(() => s.ndviCloudMax = v.round()),
+          ),
+          _hint('Облачность сцены — по всему снимку 100×100 км; над самим полем облака дополнительно '
+              'проверяются по маске, облачные даты скрываются из графика.'),
+        ],
+      ],
     ];
 
 // ---------------- Единицы ----------------
@@ -921,6 +958,26 @@ class _FortPageState extends State<_FortPage> {
             ),
           ],
           _switch('Показывать геозоны Fort Monitor', null, s.fortShowZones, (v) => _set(() => s.fortShowZones = v)),
+          const SectionHeader('Уведомления', icon: Icons.notifications_active),
+          _switch('Уведомлять о технике', 'Пока приложение открыто или свёрнуто: выезд с поля, долгая стоянка', s.fortAlerts,
+              (v) async {
+            _set(() => s.fortAlerts = v);
+            if (v) await NativeBridge.notifyPermission();
+          }),
+          if (s.fortAlerts) ...[
+            _switch('Выезд с поля и переезд на другое поле', null, s.fortAlertLeave, (v) => _set(() => s.fortAlertLeave = v)),
+            Text(s.fortAlertStopMin == 0 ? 'Долгая стоянка: не следить' : 'Стоянка дольше ${s.fortAlertStopMin} мин'),
+            Slider(
+              value: s.fortAlertStopMin.toDouble(),
+              min: 0,
+              max: 120,
+              divisions: 24,
+              label: s.fortAlertStopMin == 0 ? 'выкл' : '${s.fortAlertStopMin} мин',
+              onChanged: (v) => setState(() => s.fortAlertStopMin = v.round()),
+              onChangeEnd: (_) => _set(() {}),
+            ),
+            _hint('Проверка идёт с периодом обновления техники. Границы полей берутся из замеров текущего сезона.'),
+          ],
           const SectionHeader('Треки', icon: Icons.route),
           Text('Стоянка — остановка дольше ${s.fortStopMinutes} мин'),
           Slider(
@@ -1133,6 +1190,18 @@ class _CalibPageState extends State<_CalibPage> {
           icon: const Icon(Icons.my_location),
           label: const Text('Калибровать по известной точке'),
         ),
+        const SizedBox(height: 8),
+        OutlinedButton.icon(
+          onPressed: () {
+            Navigator.popUntil(context, (r) => r.isFirst);
+            AppBus.tab.value = 0;
+            AppBus.calibrateGps.value++;
+          },
+          icon: const Icon(Icons.open_with),
+          label: const Text('Перетащить точку GPS на карте'),
+        ),
+        _hint('Встаньте на заметный ориентир (угол поля, столб, перекрёсток) и перетащите свою точку на него на снимке. '
+            'Сначала откалибруйте сам снимок — иначе поправка подстроится под его ошибку.'),
         const SizedBox(height: 10),
         Row(children: [
           Expanded(

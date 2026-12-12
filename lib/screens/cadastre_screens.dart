@@ -9,6 +9,7 @@ import '../data/storage.dart';
 import '../data/units.dart';
 import '../geo/geom_ops.dart';
 import '../geo/measure.dart';
+import '../map/bool_layer.dart';
 import '../map/layers.dart';
 import '../ui/widgets.dart';
 
@@ -188,9 +189,8 @@ class _CompareScreenState extends State<CompareScreen> {
     final o = widget.parcel.outline;
     if (f == null || o == null) return;
     try {
-      final field = Shape(f.points, f.holes);
       final parcel = Shape(o);
-      _common = intersectionArea(field, parcel);
+      _common = f.allParts.fold<double>(0, (a, p) => a + intersectionArea(Shape(p.outer, p.holes), parcel));
       _err = null;
     } catch (e) {
       _err = '$e';
@@ -208,7 +208,7 @@ class _CompareScreenState extends State<CompareScreen> {
     final outside = math.max(0.0, fieldArea - common), unused = math.max(0.0, parcelArea - common);
     final diff = fieldArea - parcelArea;
     final pct = parcelArea == 0 ? 0 : diff / parcelArea * 100;
-    final all = [...o, ...?f?.points];
+    final all = [...o, ...?f?.allParts.expand((p) => p.outer)];
 
     return Scaffold(
       appBar: AppBar(title: const Text('Поле и кадастр')),
@@ -241,19 +241,36 @@ class _CompareScreenState extends State<CompareScreen> {
               ),
               children: [
                 for (final l in activeLayers(s).base) l.layer,
+                if (f != null) ...[
+                  // поле за границей участка
+                  DifferenceLayer(
+                    a: Rings([for (final p in f.allParts) p.outer], [for (final p in f.allParts) ...p.holes]),
+                    b: Rings([o]),
+                    color: Colors.red.withValues(alpha: .45),
+                  ),
+                  // часть участка, которая не обрабатывается
+                  DifferenceLayer(
+                    a: Rings([o]),
+                    b: Rings([for (final p in f.allParts) p.outer], [for (final p in f.allParts) ...p.holes]),
+                    color: Colors.orange.withValues(alpha: .40),
+                  ),
+                ],
                 PolygonLayer(polygons: [
-                  Polygon(points: o, color: Colors.yellow.withValues(alpha: .18), borderColor: Colors.yellow, borderStrokeWidth: 3),
+                  Polygon(points: o, color: Colors.transparent, borderColor: Colors.yellow, borderStrokeWidth: 3),
                   if (f != null)
-                    Polygon(points: f.points, color: Colors.transparent, borderColor: Colors.white, borderStrokeWidth: 2),
+                    for (final p in f.allParts)
+                      Polygon(points: p.outer, holePointsList: p.holes, color: Colors.transparent, borderColor: Colors.white, borderStrokeWidth: 2),
                 ]),
               ],
             ),
           ),
         ),
         const SizedBox(height: 8),
-        const Wrap(spacing: 12, children: [
+        const Wrap(spacing: 12, runSpacing: 4, children: [
           _Leg(Colors.yellow, 'граница участка'),
           _Leg(Colors.white, 'моё поле'),
+          _Leg(Colors.red, 'поле за границей участка'),
+          _Leg(Colors.orange, 'участок не обрабатывается'),
         ]),
         const SizedBox(height: 12),
         if (_err != null) Text('Ошибка расчёта: $_err'),

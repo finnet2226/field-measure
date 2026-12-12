@@ -9,12 +9,14 @@ import 'package:share_plus/share_plus.dart';
 
 import 'shapefile.dart';
 import 'storage.dart';
+import 'xlsx.dart';
 
-enum ExportFormat { kml, kmz, geojson, csv, gpx, shp, dxf }
+enum ExportFormat { xlsx, kml, kmz, geojson, csv, gpx, shp, dxf }
 
 extension ExportFormatInfo on ExportFormat {
   String get ext => this == ExportFormat.shp ? 'shp.zip' : name;
   String get title => switch (this) {
+        ExportFormat.xlsx => 'Excel (таблица полей, урожай, работы)',
         ExportFormat.kml => 'KML (Google Earth)',
         ExportFormat.kmz => 'KMZ (сжатый KML)',
         ExportFormat.geojson => 'GeoJSON (QGIS, веб-карты)',
@@ -24,6 +26,7 @@ extension ExportFormatInfo on ExportFormat {
         ExportFormat.dxf => 'DXF (AutoCAD, метры UTM)',
       };
   String get mime => switch (this) {
+        ExportFormat.xlsx => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
         ExportFormat.kml => 'application/vnd.google-earth.kml+xml',
         ExportFormat.kmz => 'application/vnd.google-earth.kmz',
         ExportFormat.geojson => 'application/geo+json',
@@ -183,6 +186,8 @@ String toGpx(List<FieldRecord> fields) {
 
 List<int> _encode(List<FieldRecord> fields, ExportFormat f) {
   switch (f) {
+    case ExportFormat.xlsx:
+      return <int>[]; // собирается асинхронно в exportFields
     case ExportFormat.kml:
       return utf8.encode(toKml(fields));
     case ExportFormat.kmz:
@@ -210,7 +215,7 @@ Future<String?> exportFields(List<FieldRecord> fields, ExportFormat fmt) async {
       ? fields.first.name.replaceAll(RegExp(r'[^\w\-а-яА-ЯёЁ ]'), '_')
       : 'fields';
   if (fmt == ExportFormat.dxf) base = '${base}_${dxfBytes(fields).$2}';
-  final bytes = _encode(fields, fmt);
+  final bytes = fmt == ExportFormat.xlsx ? await fieldsXlsx(fields) : _encode(fields, fmt);
 
   if (isDesktop) {
     final docs = await getApplicationDocumentsDirectory();

@@ -16,7 +16,7 @@ class FieldAction {
 
 /// Связь между вкладками приложения.
 class AppBus {
-  /// Текущая вкладка: 0 карта, 1 замеры, 2 инструменты, 3 настройки.
+  /// Текущая вкладка: 0 карта, 1 замеры, 2 инструменты, 3 настройки, 4 агро.
   static final tab = ValueNotifier<int>(0);
 
   /// Действие для карты (из списка замеров, инструментов).
@@ -40,6 +40,9 @@ class AppBus {
 
   /// Запрос открыть на карте режим калибровки подложки.
   static final calibrateLayers = ValueNotifier<int>(0);
+
+  /// Запрос открыть на карте калибровку точки GPS (перетаскиванием).
+  static final calibrateGps = ValueNotifier<int>(0);
 
   static void fitOnMap(List<LatLng> pts) {
     fitPoints.value = pts;

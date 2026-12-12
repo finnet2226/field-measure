@@ -73,6 +73,22 @@ class NativeBridge {
 
   static Stream<String> nmeaLines() => _nmea.receiveBroadcastStream().map((e) => '$e');
 
+  /// Разрешение на уведомления (Android 13+).
+  static Future<bool> notifyPermission() async {
+    try {
+      return await _m.invokeMethod<bool>('notifyPermission') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Системное уведомление (канал «Техника»).
+  static Future<void> notify(String title, String text, {int id = 0}) async {
+    try {
+      await _m.invokeMethod('notify', {'title': title, 'text': text, 'id': id});
+    } catch (_) {}
+  }
+
   /// Короткий звуковой сигнал (Android ToneGenerator; на других системах — системный звук).
   static Future<void> beep({int ms = 180}) async {
     try {

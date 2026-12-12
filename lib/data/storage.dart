@@ -400,6 +400,20 @@ class AppSettings {
   int fortRefreshSec = 60;
   int fortStopMinutes = 3;
   List<FortVehicle> fortVehicles = [];
+  bool fortAlerts = false; // уведомления о технике
+  bool fortAlertLeave = true; // выезд с поля / переезд
+  int fortAlertStopMin = 20; // стоит дольше N минут (0 — не следить)
+  // агро
+  bool agroTab = true; // вкладка «Агро»
+  bool agroJournal = true;
+  bool agroNdvi = true;
+  bool agroRotation = true;
+  bool agroWeather = true;
+  bool agroYield = true;
+  int ndviCloudMax = 40; // макс. облачность снимка, %
+  // интерфейс
+  bool cabMode = false; // режим «кабина»: крупные кнопки и точки
+  bool onboardingDone = false;
   bool lockEnabled = false;
   bool biometric = false;
   bool encryptData = false;
@@ -468,6 +482,18 @@ class AppSettings {
         'fortRefreshSec': fortRefreshSec,
         'fortStopMinutes': fortStopMinutes,
         'fortVehicles': fortVehicles.map((e) => e.toJson()).toList(),
+        'fortAlerts': fortAlerts,
+        'fortAlertLeave': fortAlertLeave,
+        'fortAlertStopMin': fortAlertStopMin,
+        'agroTab': agroTab,
+        'agroJournal': agroJournal,
+        'agroNdvi': agroNdvi,
+        'agroRotation': agroRotation,
+        'agroWeather': agroWeather,
+        'agroYield': agroYield,
+        'ndviCloudMax': ndviCloudMax,
+        'cabMode': cabMode,
+        'onboardingDone': onboardingDone,
         'lockEnabled': lockEnabled,
         'biometric': biometric,
         'encryptData': encryptData,
@@ -554,6 +580,18 @@ class AppSettings {
     if (fv is List) {
       fortVehicles = fv.whereType<Map>().map((e) => FortVehicle.fromJson(e.cast<String, dynamic>())).toList();
     }
+    fortAlerts = v('fortAlerts', fortAlerts);
+    fortAlertLeave = v('fortAlertLeave', fortAlertLeave);
+    fortAlertStopMin = v('fortAlertStopMin', fortAlertStopMin);
+    agroTab = v('agroTab', agroTab);
+    agroJournal = v('agroJournal', agroJournal);
+    agroNdvi = v('agroNdvi', agroNdvi);
+    agroRotation = v('agroRotation', agroRotation);
+    agroWeather = v('agroWeather', agroWeather);
+    agroYield = v('agroYield', agroYield);
+    ndviCloudMax = v('ndviCloudMax', ndviCloudMax);
+    cabMode = v('cabMode', cabMode);
+    onboardingDone = v('onboardingDone', onboardingDone);
     lockEnabled = v('lockEnabled', lockEnabled);
     biometric = v('biometric', biometric);
     encryptData = v('encryptData', encryptData);

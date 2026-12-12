@@ -1,6 +1,11 @@
 package PACKAGE_NAME
 
 import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Intent
+import android.app.Notification
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
@@ -41,6 +46,11 @@ class MainActivity : FlutterFragmentActivity() {
                     disconnect()
                     result.success(true)
                 }
+                "notifyPermission" -> result.success(ensureNotify())
+                "notify" -> {
+                    notifyUser(call.argument<String>("title") ?: "", call.argument<String>("text") ?: "", call.argument<Int>("id") ?: 0)
+                    result.success(true)
+                }
                 "beep" -> {
                     beep(call.argument<Int>("ms") ?: 180)
                     result.success(true)
@@ -58,6 +68,34 @@ class MainActivity : FlutterFragmentActivity() {
                     sink = null
                 }
             })
+    }
+
+    private fun ensureNotify(): Boolean {
+        if (Build.VERSION.SDK_INT < 33) return true
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return true
+        requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4712)
+        return false
+    }
+
+    private fun notifyUser(title: String, text: String, id: Int) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel("fleet") == null) {
+            nm.createNotificationChannel(NotificationChannel("fleet", "Техника (Fort Monitor)", NotificationManager.IMPORTANCE_HIGH))
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val pi = PendingIntent.getActivity(this, 0, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        @Suppress("DEPRECATION")
+        val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, "fleet") else Notification.Builder(this)
+        val n = b.setSmallIcon(applicationInfo.icon)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        nm.notify(if (id == 0) (System.currentTimeMillis() % 100000).toInt() else id, n)
     }
 
     private fun adapter(): BluetoothAdapter? =

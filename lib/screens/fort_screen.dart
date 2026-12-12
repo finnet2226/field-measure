@@ -1,4 +1,7 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../app_bus.dart';
 import '../data/storage.dart';
@@ -7,6 +10,7 @@ import '../fort/fort_client.dart';
 import '../fort/fort_service.dart';
 import '../geo/geom_ops.dart';
 import '../ui/widgets.dart';
+import 'fort_fields_screen.dart';
 
 String _hm(DateTime? t) =>
     t == null ? '—' : '${t.day.toString().padLeft(2, '0')}.${t.month.toString().padLeft(2, '0')} '
@@ -44,6 +48,34 @@ class _FortScreenState extends State<FortScreen> {
             ValueListenableBuilder<String>(
               valueListenable: _svc.status,
               builder: (_, st, __) => st.isEmpty ? const SizedBox.shrink() : Padding(padding: const EdgeInsets.only(bottom: 8), child: Text(st)),
+            ),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              FilledButton.icon(
+                onPressed: s.fortVehicles.isEmpty
+                    ? null
+                    : () => Navigator.push(context, MaterialPageRoute(builder: (_) => FortFieldsScreen(settings: s))),
+                icon: const Icon(Icons.grid_view),
+                label: const Text('Обработка полей'),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => _importZones(context, s),
+                icon: const Icon(Icons.download),
+                label: const Text('Геозоны → поля'),
+              ),
+            ]),
+            const SizedBox(height: 8),
+            ValueListenableBuilder<List<FortEvent>>(
+              valueListenable: _svc.events,
+              builder: (_, ev, __) => ev.isEmpty
+                  ? const SizedBox.shrink()
+                  : AgroBox(
+                      title: 'События',
+                      icon: Icons.notifications,
+                      child: Column(children: [
+                        for (final e in ev.take(15))
+                          InfoRow('${e.time.hour.toString().padLeft(2, '0')}:${e.time.minute.toString().padLeft(2, '0')} ${e.vehicle}', e.text),
+                      ]),
+                    ),
             ),
             if (s.fortVehicles.isEmpty)
               const AgroBox(
@@ -83,6 +115,80 @@ class _FortScreenState extends State<FortScreen> {
     );
   }
 }
+
+/// Импорт геозон Fort Monitor как полей текущего сезона.
+Future<void> _importZones(BuildContext context, AppSettings s) async {
+  List<FortZone> zones;
+  try {
+    zones = await (await FortService.instance.client()).zones();
+  } catch (e) {
+    if (context.mounted) toast(context, 'Геозоны: $e');
+    return;
+  }
+  final existing = (await FieldStore.load()).map((f) => f.note).join('\n');
+  final cand = zones.where((z) => z.points.length >= 3 || (z.points.length == 1 && z.radius > 0)).toList();
+  if (!context.mounted) return;
+  if (cand.isEmpty) {
+    toast(context, 'В Fort Monitor нет геозон-полигонов');
+    return;
+  }
+  final sel = <String>{for (final z in cand) if (!existing.contains('Геозона Fort ${z.id}')) z.id};
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setS) => AlertDialog(
+        title: const Text('Геозоны → поля'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView(shrinkWrap: true, children: [
+            for (final z in cand)
+              CheckboxListTile(
+                value: sel.contains(z.id),
+                onChanged: (v) => setS(() => v == true ? sel.add(z.id) : sel.remove(z.id)),
+                title: Text(z.name),
+                subtitle: Text(existing.contains('Геозона Fort ${z.id}')
+                    ? 'уже импортирована'
+                    : (z.points.length == 1 ? 'круг R=${z.radius.toStringAsFixed(0)} м' : '${z.points.length} точек')),
+              ),
+          ]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text('Импорт (${sel.length})')),
+        ],
+      ),
+    ),
+  );
+  if (ok != true || sel.isEmpty) return;
+  final now = DateTime.now();
+  final recs = <FieldRecord>[];
+  var n = 0;
+  for (final z in cand.where((z) => sel.contains(z.id))) {
+    final pts = z.points.length >= 3 ? z.points : _circle(z.points.first, z.radius);
+    recs.add(FieldRecord(
+      id: '${FieldStore.newId()}${n++}',
+      name: z.name,
+      type: MeasureType.area,
+      points: pts,
+      created: now,
+      group: 'Fort Monitor',
+      season: s.currentSeason,
+      color: 0xFF00BCD4,
+      note: 'Геозона Fort ${z.id}',
+    ));
+  }
+  await FieldStore.addAll(recs);
+  AppBus.changed();
+  if (context.mounted) toast(context, 'Добавлено полей: ${recs.length} (группа «Fort Monitor»)');
+}
+
+List<LatLng> _circle(LatLng c, double r) => [
+      for (var i = 0; i < 48; i++)
+        LatLng(
+          c.latitude + r / 111320 * math.cos(i * math.pi / 24),
+          c.longitude + r / (111320 * math.cos(c.latitude * math.pi / 180)) * math.sin(i * math.pi / 24),
+        )
+    ];
 
 /// Лист техники: период трека, итоги, показ на карте, площадь обработки.
 Future<void> showFortVehicleSheet(BuildContext context, AppSettings s, FortVehicle v) {
@@ -300,6 +406,12 @@ class _VehicleSheetState extends State<_VehicleSheet> {
                   ),
                   OutlinedButton.icon(
                       onPressed: _busy ? null : _coverage, icon: const Icon(Icons.agriculture), label: const Text('Обработанная площадь')),
+                  OutlinedButton.icon(
+                    onPressed: () => Navigator.push(
+                        context, MaterialPageRoute(builder: (_) => FortFieldsScreen(settings: s, vehicle: v))),
+                    icon: const Icon(Icons.grid_view),
+                    label: const Text('По полям'),
+                  ),
                   OutlinedButton.icon(onPressed: _saveRoute, icon: const Icon(Icons.save), label: const Text('Сохранить трек')),
                 ]),
               ],
