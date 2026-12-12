@@ -13,6 +13,8 @@ import '../cadastre/cadastre.dart';
 import '../data/crops.dart';
 import '../data/storage.dart';
 import '../data/units.dart';
+import '../fort/fort_client.dart';
+import '../fort/fort_service.dart';
 import '../geo/compass.dart';
 import '../geo/coords.dart';
 import '../geo/geom_ops.dart';
@@ -26,6 +28,7 @@ import '../map/tiles.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'cadastre_screens.dart';
+import 'fort_screen.dart';
 import 'gps_average_dialog.dart';
 import 'navigate_screen.dart';
 import 'offline_screen.dart';
@@ -108,12 +111,29 @@ class _MapScreenState extends State<MapScreen> {
     _reloadSaved();
     AppBus.mapAction.addListener(_onBusAction);
     AppBus.dataChanged.addListener(_reloadSaved);
+    AppBus.fitPoints.addListener(_onFit);
+  }
+
+  void _onFit() {
+    final pts = AppBus.fitPoints.value;
+    if (pts == null || pts.isEmpty) return;
+    AppBus.fitPoints.value = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      try {
+        if (pts.length == 1) {
+          _mc.move(pts.first, 16);
+        } else {
+          _mc.fitCamera(CameraFit.bounds(bounds: LatLngBounds.fromPoints(pts), padding: const EdgeInsets.all(60)));
+        }
+      } catch (_) {}
+    });
   }
 
   @override
   void dispose() {
     AppBus.mapAction.removeListener(_onBusAction);
     AppBus.dataChanged.removeListener(_reloadSaved);
+    AppBus.fitPoints.removeListener(_onFit);
     _gpsSub?.cancel();
     _compassSub?.cancel();
     _compass?.dispose();
@@ -1736,8 +1756,11 @@ class _MapScreenState extends State<MapScreen> {
             for (final l in act.base) l.layer,
             if (act.custom != null) Opacity(opacity: _s.opacity, child: act.custom!.layer),
             if (act.cadastre != null) Opacity(opacity: _s.opacity, child: act.cadastre!.layer),
+            if (_s.fortEnabled && _s.fortShowZones) ..._fortZonesLayers(),
             PolygonLayer(polygons: polygons),
             PolylineLayer(polylines: polylines),
+            if (_s.fortEnabled) ..._fortTracksLayers(),
+            if (_s.fortEnabled && _s.fortShowOnMap) _fortVehiclesLayer(),
             MarkerLayer(markers: [
               for (final f in vis.where((f) => f.type == MeasureType.poi))
                 Marker(
@@ -1970,6 +1993,113 @@ class _MapScreenState extends State<MapScreen> {
       ]),
     );
   }
+
+  // ================= Fort Monitor =================
+
+  List<Widget> _fortZonesLayers() => [
+        ValueListenableBuilder<List<FortZone>>(
+          valueListenable: FortService.instance.zones,
+          builder: (_, zones, __) => PolygonLayer(polygons: [
+            for (final z in zones.where((z) => z.points.length >= 3))
+              Polygon(
+                points: z.points,
+                color: Colors.blue.withValues(alpha: .08),
+                borderColor: Colors.lightBlueAccent,
+                borderStrokeWidth: 1.5,
+                pattern: StrokePattern.dashed(segments: const [6, 5]),
+                label: z.name,
+                labelStyle: const TextStyle(color: Colors.lightBlueAccent, fontSize: 11, shadows: [Shadow(blurRadius: 3)]),
+              ),
+          ]),
+        ),
+        ValueListenableBuilder<List<FortZone>>(
+          valueListenable: FortService.instance.zones,
+          builder: (_, zones, __) => CircleLayer(circles: [
+            for (final z in zones.where((z) => z.points.length < 3 && z.radius > 0))
+              CircleMarker(
+                point: z.points.first,
+                radius: z.radius,
+                useRadiusInMeter: true,
+                color: Colors.blue.withValues(alpha: .08),
+                borderColor: Colors.lightBlueAccent,
+                borderStrokeWidth: 1.5,
+              ),
+          ]),
+        ),
+      ];
+
+  List<Widget> _fortTracksLayers() => [
+        ValueListenableBuilder<List<FortTrackView>>(
+          valueListenable: FortService.instance.tracks,
+          builder: (_, tracks, __) => PolylineLayer(polylines: [
+            for (final t in tracks)
+              Polyline(
+                points: t.points.map((e) => e.p).toList(),
+                color: Color(t.vehicle.color),
+                strokeWidth: 3.5,
+                borderColor: Colors.black54,
+                borderStrokeWidth: 1,
+              ),
+          ]),
+        ),
+        ValueListenableBuilder<List<FortTrackView>>(
+          valueListenable: FortService.instance.tracks,
+          builder: (_, tracks, __) => MarkerLayer(markers: [
+            for (final t in tracks)
+              for (final st in t.stops)
+                Marker(
+                  point: st.p,
+                  width: 26,
+                  height: 26,
+                  child: Tooltip(
+                    message: 'Стоянка ${st.duration.inMinutes} мин',
+                    child: Container(
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        color: Color(t.vehicle.color),
+                        shape: BoxShape.circle,
+                        border: Border.all(color: Colors.white, width: 2),
+                      ),
+                      child: const Text('P', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12)),
+                    ),
+                  ),
+                ),
+          ]),
+        ),
+      ];
+
+  Widget _fortVehiclesLayer() => ValueListenableBuilder<Map<String, FortState>>(
+        valueListenable: FortService.instance.positions,
+        builder: (_, pos, __) => MarkerLayer(markers: [
+          for (final v in _s.fortVehicles)
+            if (pos[v.id]?.p != null)
+              Marker(
+                point: pos[v.id]!.p!,
+                width: 120,
+                height: 58,
+                alignment: Alignment.topCenter,
+                child: GestureDetector(
+                  onTap: () => showFortVehicleSheet(context, _s, v),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: .7),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Color(v.color)),
+                      ),
+                      child: Text(
+                        '${v.name}${pos[v.id]!.speed != null ? ' · ${pos[v.id]!.speed!.toStringAsFixed(0)} км/ч' : ''}',
+                        style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.w600),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    Icon(Icons.local_shipping, color: Color(v.color), size: 30, shadows: const [Shadow(blurRadius: 4)]),
+                  ]),
+                ),
+              ),
+        ]),
+      );
 
   Future<void> _offsetDialog() async {
     final c = TextEditingController(text: _s.gpsOffset.toStringAsFixed(1));

@@ -45,6 +45,23 @@ class Secure {
     return e.decrypt64(body.substring(i + 1), iv: iv);
   }
 
+  // ---------- произвольные секреты (пароль Fort Monitor) ----------
+  static Future<String?> read(String key) async {
+    try {
+      return await _storage.read(key: key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> write(String key, String? value) async {
+    if (value == null || value.isEmpty) {
+      await _storage.delete(key: key);
+    } else {
+      await _storage.write(key: key, value: value);
+    }
+  }
+
   // ---------- PIN ----------
   static String _hash(String pin, String salt) =>
       crypto.sha256.convert(utf8.encode('$salt::$pin::field_measure')).toString();

@@ -5,6 +5,7 @@ import '../data/storage.dart';
 import '../ui/widgets.dart';
 import 'agro_guide_screen.dart';
 import 'cadastre_screens.dart';
+import 'fort_screen.dart';
 import 'navigate_screen.dart';
 import 'overlaps_screen.dart';
 import 'rotation_screen.dart';
@@ -45,6 +46,13 @@ class ToolsScreen extends StatelessWidget {
                 title: 'Агроуказатель',
                 subtitle: 'Параллельное вождение AB и учёт обработанной площади',
                 onTap: () => open(AgroGuideScreen(settings: s)),
+              ),
+            if (s.fortEnabled)
+              ToolTile(
+                icon: Icons.local_shipping,
+                title: 'Fort Monitor',
+                subtitle: 'Техника онлайн, треки, обработанная площадь',
+                onTap: () => open(FortScreen(settings: s)),
               ),
             ToolTile(
               icon: Icons.route,

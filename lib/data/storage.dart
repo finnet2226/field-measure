@@ -320,6 +320,19 @@ class CustomLayer {
       );
 }
 
+/// Техника Fort Monitor, выбранная для показа.
+class FortVehicle {
+  final String id;
+  String name;
+  int color;
+  FortVehicle(this.id, this.name, this.color);
+  Map<String, dynamic> toJson() => {'id': id, 'name': name, 'color': color};
+  factory FortVehicle.fromJson(Map<String, dynamic> j) =>
+      FortVehicle('${j['id']}', '${j['name']}', (j['color'] ?? 0xFFFF9800) as int);
+}
+
+const fortColors = <int>[0xFFFF9800, 0xFF00BCD4, 0xFFE91E63, 0xFF8BC34A, 0xFF9C27B0, 0xFFFFEB3B, 0xFF3F51B5, 0xFFF44336];
+
 class AppSettings {
   int baseMap = 1; // 0 схема, 1 спутник, 2 гибрид, 3 рельеф
   CadastreSource cadastre = CadastreSource.none;
@@ -372,6 +385,16 @@ class AppSettings {
   bool cadastreSearch = true;
   bool cadastreCompare = true;
   // защита
+  // Fort Monitor
+  bool fortEnabled = false;
+  String fortUrl = 'https://fort.mbk.company';
+  String fortLogin = '';
+  bool fortUtc = true;
+  bool fortShowOnMap = true;
+  bool fortShowZones = false;
+  int fortRefreshSec = 60;
+  int fortStopMinutes = 3;
+  List<FortVehicle> fortVehicles = [];
   bool lockEnabled = false;
   bool biometric = false;
   bool encryptData = false;
@@ -427,6 +450,15 @@ class AppSettings {
         'trackerVehicle': trackerVehicle,
         'cadastreSearch': cadastreSearch,
         'cadastreCompare': cadastreCompare,
+        'fortEnabled': fortEnabled,
+        'fortUrl': fortUrl,
+        'fortLogin': fortLogin,
+        'fortUtc': fortUtc,
+        'fortShowOnMap': fortShowOnMap,
+        'fortShowZones': fortShowZones,
+        'fortRefreshSec': fortRefreshSec,
+        'fortStopMinutes': fortStopMinutes,
+        'fortVehicles': fortVehicles.map((e) => e.toJson()).toList(),
         'lockEnabled': lockEnabled,
         'biometric': biometric,
         'encryptData': encryptData,
@@ -490,6 +522,18 @@ class AppSettings {
     trackerVehicle = v('trackerVehicle', trackerVehicle);
     cadastreSearch = v('cadastreSearch', cadastreSearch);
     cadastreCompare = v('cadastreCompare', cadastreCompare);
+    fortEnabled = v('fortEnabled', fortEnabled);
+    fortUrl = v('fortUrl', fortUrl);
+    fortLogin = v('fortLogin', fortLogin);
+    fortUtc = v('fortUtc', fortUtc);
+    fortShowOnMap = v('fortShowOnMap', fortShowOnMap);
+    fortShowZones = v('fortShowZones', fortShowZones);
+    fortRefreshSec = v('fortRefreshSec', fortRefreshSec);
+    fortStopMinutes = v('fortStopMinutes', fortStopMinutes);
+    final fv = j['fortVehicles'];
+    if (fv is List) {
+      fortVehicles = fv.whereType<Map>().map((e) => FortVehicle.fromJson(e.cast<String, dynamic>())).toList();
+    }
     lockEnabled = v('lockEnabled', lockEnabled);
     biometric = v('biometric', biometric);
     encryptData = v('encryptData', encryptData);

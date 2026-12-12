@@ -7,6 +7,8 @@ import '../data/backup.dart';
 import '../data/secure.dart';
 import '../data/storage.dart';
 import '../data/units.dart';
+import '../fort/fort_client.dart';
+import '../fort/fort_service.dart';
 import '../geo/compass.dart';
 import '../gps/position.dart';
 import '../map/tiles.dart';
@@ -46,6 +48,9 @@ class SettingsScreen extends StatelessWidget {
           item(Icons.satellite_alt, 'GPS и приёмник', 'Bluetooth / Wi-Fi RTK, усреднение, сигнал', () => _Page('GPS и приёмник', s, _gps)),
           item(Icons.agriculture, 'Агроуказатель', s.agroGuide ? 'Включён · ширина ${s.implementWidth.toStringAsFixed(1)} м' : 'Выключен',
               () => _Page('Агроуказатель', s, _guide)),
+          item(Icons.local_shipping, 'Fort Monitor',
+              s.fortEnabled ? 'Включён · техники: ${s.fortVehicles.length}' : 'Выключен · мониторинг техники',
+              () => _FortPage(settings: s)),
           item(Icons.calendar_month, 'Сезоны', 'Текущий: ${s.currentSeason}', () => _Page('Сезоны', s, _seasons)),
           item(Icons.account_balance, 'Кадастр', 'НСПД (РФ), ЕГКН (РК), поиск и сравнение', () => _Page('Кадастр', s, _cadastre)),
           item(Icons.layers, 'Свои слои карты', 'Снимки с дрона, WMS, XYZ', () => _Page('Свои слои карты', s, _layers)),
@@ -57,7 +62,7 @@ class SettingsScreen extends StatelessWidget {
             child: Column(children: [
               ClipRRect(borderRadius: BorderRadius.circular(16), child: Image.asset('assets/logo_round.png', width: 72)),
               const SizedBox(height: 6),
-              const Text('Замер полей · версия 4.1', style: TextStyle(fontWeight: FontWeight.w600)),
+              const Text('Замер полей · версия 4.2', style: TextStyle(fontWeight: FontWeight.w600)),
               const SizedBox(height: 2),
               Text('Разработано К(Ф)Х Осёнов', style: TextStyle(color: Agro.of(context).muted)),
             ]),
@@ -687,6 +692,245 @@ class _CompassPageState extends State<_CompassPage> {
         ),
         Text('На карте: кнопка со стрелкой справа вверху — нажмите, чтобы карта поворачивалась по компасу; '
             'ещё раз — север снова вверху.', style: TextStyle(color: Agro.of(context).muted)),
+      ]),
+    );
+  }
+}
+
+
+// ---------------- Fort Monitor ----------------
+class _FortPage extends StatefulWidget {
+  final AppSettings settings;
+  const _FortPage({required this.settings});
+
+  @override
+  State<_FortPage> createState() => _FortPageState();
+}
+
+class _FortPageState extends State<_FortPage> {
+  late final _url = TextEditingController(text: widget.settings.fortUrl);
+  late final _login = TextEditingController(text: widget.settings.fortLogin);
+  final _pass = TextEditingController();
+  bool _hasPass = false;
+  bool _busy = false;
+  String? _result;
+  String? _log;
+  List<FortObject>? _objects;
+
+  AppSettings get s => widget.settings;
+
+  @override
+  void initState() {
+    super.initState();
+    Secure.read(FortService.passwordKey).then((p) {
+      if (mounted) setState(() => _hasPass = (p ?? '').isNotEmpty);
+    });
+  }
+
+  Future<void> _save() async {
+    try {
+      s.fortUrl = fortServer(_url.text);
+    } catch (_) {
+      s.fortUrl = _url.text.trim();
+    }
+    s.fortLogin = _login.text.trim();
+    if (_pass.text.isNotEmpty) {
+      await Secure.write(FortService.passwordKey, _pass.text);
+      _hasPass = true;
+      _pass.clear();
+    }
+    await s.save();
+    FortService.instance.reconfigure();
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _check() async {
+    await _save();
+    setState(() {
+      _busy = true;
+      _result = null;
+      _log = null;
+    });
+    final log = <String>[];
+    final lines = <String>[];
+    try {
+      final pass = await Secure.read(FortService.passwordKey) ?? '';
+      final c = FortClient(url: s.fortUrl, login: s.fortLogin, password: pass, utc: s.fortUtc, log: log);
+      await c.connect();
+      lines.add('✔ Вход выполнен');
+      final objs = await c.objects();
+      _objects = objs;
+      lines.add('Техники в учётной записи: ${objs.length}');
+      try {
+        final z = await c.zones();
+        lines.add('Геозон: ${z.length}');
+      } catch (e) {
+        lines.add('Геозоны: $e');
+      }
+      if (objs.isNotEmpty) {
+        final st = await c.state(objs.first.id);
+        lines.add('${objs.first.name}: ${st.p == null ? 'нет координат' : '${st.p!.latitude.toStringAsFixed(5)}, ${st.p!.longitude.toStringAsFixed(5)}'}'
+            '${st.speed != null ? ', ${st.speed!.toStringAsFixed(0)} км/ч' : ''}');
+      }
+      c.close();
+    } catch (e) {
+      lines.add('✖ $e');
+    }
+    final pass = await Secure.read(FortService.passwordKey) ?? '';
+    var text = log.join('\n\n');
+    if (pass.length > 3) text = text.replaceAll(pass, '***');
+    if (mounted) {
+      setState(() {
+        _busy = false;
+        _result = lines.join('\n');
+        _log = text;
+      });
+    }
+  }
+
+  Future<void> _pickVehicles() async {
+    if (_objects == null) {
+      await _check();
+      if (_objects == null || !mounted) return;
+    }
+    final chosen = {for (final v in s.fortVehicles) v.id};
+    final res = await showDialog<Set<String>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, set) => AlertDialog(
+          title: Text('Техника (${_objects!.length})'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ListView(shrinkWrap: true, children: [
+              for (final o in _objects!)
+                CheckboxListTile(
+                  value: chosen.contains(o.id),
+                  title: Text(o.name),
+                  onChanged: (v) => set(() => v == true ? chosen.add(o.id) : chosen.remove(o.id)),
+                ),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => set(() => chosen.addAll(_objects!.map((e) => e.id))), child: const Text('Все')),
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, chosen), child: const Text('OK')),
+          ],
+        ),
+      ),
+    );
+    if (res == null) return;
+    final old = {for (final v in s.fortVehicles) v.id: v};
+    var k = 0;
+    s.fortVehicles = [
+      for (final o in _objects!)
+        if (res.contains(o.id)) old[o.id] ?? FortVehicle(o.id, o.name, fortColors[(s.fortVehicles.length + k++) % fortColors.length]),
+    ];
+    await _save();
+  }
+
+  void _set(VoidCallback f) {
+    setState(f);
+    s.save();
+    FortService.instance.reconfigure();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Fort Monitor')),
+      body: ListView(padding: const EdgeInsets.fromLTRB(14, 6, 14, 32), children: [
+        _switch('Интеграция с Fort Monitor', 'Техника на карте, треки, стоянки, геозоны. Только чтение данных', s.fortEnabled,
+            (v) => _set(() => s.fortEnabled = v)),
+        if (s.fortEnabled) ...[
+          const SectionHeader('Подключение', icon: Icons.link),
+          TextField(
+            controller: _url,
+            decoration: const InputDecoration(labelText: 'Адрес сервера', helperText: 'Можно вставить ссылку из браузера'),
+            onEditingComplete: _save,
+          ),
+          const SizedBox(height: 10),
+          TextField(controller: _login, decoration: const InputDecoration(labelText: 'Логин'), onEditingComplete: _save),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _pass,
+            obscureText: true,
+            decoration: InputDecoration(
+              labelText: 'Пароль',
+              helperText: _hasPass ? 'Пароль сохранён в защищённом хранилище. Введите новый, чтобы заменить' : null,
+            ),
+            onEditingComplete: _save,
+          ),
+          _switch('Время сервера в UTC', 'Выключите, если треки сдвинуты на несколько часов', s.fortUtc,
+              (v) => _set(() => s.fortUtc = v)),
+          const SizedBox(height: 6),
+          FilledButton.icon(
+            onPressed: _busy ? null : _check,
+            icon: _busy
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                : const Icon(Icons.network_check),
+            label: const Text('Сохранить и проверить связь'),
+          ),
+          if (_result != null)
+            AgroBox(
+              margin: const EdgeInsets.only(top: 10),
+              title: 'Результат',
+              icon: Icons.fact_check,
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                SelectableText(_result!),
+                if ((_log ?? '').isNotEmpty)
+                  ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    title: const Text('Ответы сервера (для диагностики)'),
+                    children: [SelectableText(_log!, style: const TextStyle(fontSize: 11, fontFamily: 'monospace'))],
+                  ),
+              ]),
+            ),
+          const SectionHeader('Техника', icon: Icons.local_shipping),
+          for (final v in s.fortVehicles)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: GestureDetector(
+                onTap: () => _set(() => v.color = fortColors[(fortColors.indexOf(v.color) + 1) % fortColors.length]),
+                child: CircleAvatar(backgroundColor: Color(v.color), child: const Icon(Icons.local_shipping, color: Colors.white, size: 20)),
+              ),
+              title: Text(v.name),
+              subtitle: const Text('Нажмите на значок — сменить цвет'),
+            ),
+          OutlinedButton.icon(
+            onPressed: _busy ? null : _pickVehicles,
+            icon: const Icon(Icons.checklist),
+            label: Text(s.fortVehicles.isEmpty ? 'Выбрать технику' : 'Изменить список техники'),
+          ),
+          const SectionHeader('Карта', icon: Icons.map),
+          _switch('Показывать технику на карте', 'Положение и скорость, обновляются автоматически', s.fortShowOnMap,
+              (v) => _set(() => s.fortShowOnMap = v)),
+          if (s.fortShowOnMap) ...[
+            Text('Обновлять каждые ${s.fortRefreshSec} с'),
+            Slider(
+              value: s.fortRefreshSec.toDouble(),
+              min: 15,
+              max: 300,
+              divisions: 19,
+              label: '${s.fortRefreshSec} с',
+              onChanged: (v) => setState(() => s.fortRefreshSec = v.round()),
+              onChangeEnd: (_) => _set(() {}),
+            ),
+          ],
+          _switch('Показывать геозоны Fort Monitor', null, s.fortShowZones, (v) => _set(() => s.fortShowZones = v)),
+          const SectionHeader('Треки', icon: Icons.route),
+          Text('Стоянка — остановка дольше ${s.fortStopMinutes} мин'),
+          Slider(
+            value: s.fortStopMinutes.toDouble(),
+            min: 1,
+            max: 60,
+            divisions: 59,
+            label: '${s.fortStopMinutes} мин',
+            onChanged: (v) => setState(() => s.fortStopMinutes = v.round()),
+            onChangeEnd: (_) => _set(() {}),
+          ),
+          _hint('Треки по датам и расчёт обработанной площади: «Инструменты» → «Fort Monitor» '
+              'или нажмите на технику на карте.'),
+        ],
       ]),
     );
   }

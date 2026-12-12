@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:latlong2/latlong.dart';
 
 import 'data/storage.dart';
 
@@ -30,4 +31,12 @@ class AppBus {
   }
 
   static void changed() => dataChanged.value++;
+
+  /// Показать на карте область (например, трек техники).
+  static final fitPoints = ValueNotifier<List<LatLng>?>(null);
+
+  static void fitOnMap(List<LatLng> pts) {
+    fitPoints.value = pts;
+    tab.value = 0;
+  }
 }

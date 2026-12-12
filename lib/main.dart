@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'app_bus.dart';
 import 'data/secure.dart';
 import 'data/storage.dart';
+import 'fort/fort_service.dart';
 import 'gps/position.dart';
 import 'map/tiles.dart';
 import 'screens/fields_screen.dart';
@@ -17,6 +18,8 @@ Future<void> main() async {
   await TileCache.init();
   final settings = await AppSettings.load();
   PositionService.instance.settings = settings;
+  FortService.instance.settings = settings;
+  FortService.instance.reconfigure();
   final locked = settings.lockEnabled && await Secure.hasPin();
   runApp(FieldMeasureApp(settings: settings, locked: locked));
 }
