@@ -1,0 +1,38 @@
+name: Создать ключ подписи
+
+on:
+  workflow_dispatch:
+
+jobs:
+  key:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Проверить пароль
+        env:
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ ${#KEY_PASSWORD} -lt 8 ]; then
+            echo "::error::Сначала создайте секрет KEY_PASSWORD (не короче 8 символов)"
+            exit 1
+          fi
+
+      - name: Создать ключ
+        env:
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          keytool -genkeypair -v -keystore upload.jks -storetype PKCS12 -alias upload \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$KEY_PASSWORD" -keypass "$KEY_PASSWORD" \
+            -dname "CN=Field Measure, O=KFH Osyonov, C=KZ"
+          base64 -w0 upload.jks > KEYSTORE_BASE64.txt
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: keystore-base64
+          path: KEYSTORE_BASE64.txt
+          retention-days: 1
