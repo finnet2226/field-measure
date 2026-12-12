@@ -115,12 +115,12 @@ if pathlib.Path("android/key.properties").exists():
             block = """    // field_measure_signing
     signingConfigs {
         create("release") {
-            val kp = java.util.Properties()
-            kp.load(java.io.FileInputStream(rootProject.file("key.properties")))
-            storeFile = file(kp.getProperty("storeFile"))
-            storePassword = kp.getProperty("storePassword")
-            keyAlias = kp.getProperty("keyAlias")
-            keyPassword = kp.getProperty("keyPassword")
+            val kp = rootProject.file("key.properties").readLines().filter { "=" in it }
+                .associate { it.substringBefore("=").trim() to it.substringAfter("=").trim() }
+            storeFile = file(kp["storeFile"]!!)
+            storePassword = kp["storePassword"]
+            keyAlias = kp["keyAlias"]
+            keyPassword = kp["keyPassword"]
         }
     }
 
