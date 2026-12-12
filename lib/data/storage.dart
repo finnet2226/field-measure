@@ -385,6 +385,11 @@ class AppSettings {
   bool cadastreSearch = true;
   bool cadastreCompare = true;
   // защита
+  // калибровка
+  bool gpsCalibOn = false;
+  double gpsCalibE = 0; // поправка GPS на восток, м
+  double gpsCalibN = 0; // поправка GPS на север, м
+  Map<String, List<double>> layerOffsets = {}; // сдвиг слоёв карты: ключ слоя → [восток, север] м
   // Fort Monitor
   bool fortEnabled = false;
   String fortUrl = 'https://fort.mbk.company';
@@ -450,6 +455,10 @@ class AppSettings {
         'trackerVehicle': trackerVehicle,
         'cadastreSearch': cadastreSearch,
         'cadastreCompare': cadastreCompare,
+        'gpsCalibOn': gpsCalibOn,
+        'gpsCalibE': gpsCalibE,
+        'gpsCalibN': gpsCalibN,
+        'layerOffsets': layerOffsets,
         'fortEnabled': fortEnabled,
         'fortUrl': fortUrl,
         'fortLogin': fortLogin,
@@ -522,6 +531,17 @@ class AppSettings {
     trackerVehicle = v('trackerVehicle', trackerVehicle);
     cadastreSearch = v('cadastreSearch', cadastreSearch);
     cadastreCompare = v('cadastreCompare', cadastreCompare);
+    gpsCalibOn = v('gpsCalibOn', gpsCalibOn);
+    gpsCalibE = v('gpsCalibE', gpsCalibE);
+    gpsCalibN = v('gpsCalibN', gpsCalibN);
+    final lo = j['layerOffsets'];
+    if (lo is Map) {
+      layerOffsets = {
+        for (final e in lo.entries)
+          if (e.value is List && (e.value as List).length == 2)
+            '${e.key}': [((e.value as List)[0] as num).toDouble(), ((e.value as List)[1] as num).toDouble()]
+      };
+    }
     fortEnabled = v('fortEnabled', fortEnabled);
     fortUrl = v('fortUrl', fortUrl);
     fortLogin = v('fortLogin', fortLogin);

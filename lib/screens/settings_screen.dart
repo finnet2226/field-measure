@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../app_bus.dart';
 import '../data/backup.dart';
@@ -14,6 +15,8 @@ import '../gps/position.dart';
 import '../map/tiles.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import '../geo/coords.dart';
+import 'gps_average_dialog.dart';
 import 'lock_screen.dart';
 import 'trash_screen.dart';
 
@@ -44,6 +47,7 @@ class SettingsScreen extends StatelessWidget {
           item(Icons.palette, 'Оформление', 'Тема, крупный интерфейс, карточка замера', () => _Page('Оформление', s, _appearance)),
           item(Icons.straighten, 'Единицы и координаты', 'га, сотки, акры; градусы, UTM', () => _Page('Единицы и координаты', s, _units)),
           item(Icons.map, 'Карта', 'Умный маркер, привязка, подписи, мини-карта', () => _Page('Карта', s, _map)),
+          item(Icons.tune, 'Калибровка', 'Поправка GPS, смещение снимков и кадастра, компас', () => _CalibPage(settings: s)),
           item(Icons.explore, 'Компас', 'Поворот карты, калибровка', () => _CompassPage(settings: s)),
           item(Icons.satellite_alt, 'GPS и приёмник', 'Bluetooth / Wi-Fi RTK, усреднение, сигнал', () => _Page('GPS и приёмник', s, _gps)),
           item(Icons.agriculture, 'Агроуказатель', s.agroGuide ? 'Включён · ширина ${s.implementWidth.toStringAsFixed(1)} м' : 'Выключен',
@@ -62,7 +66,7 @@ class SettingsScreen extends StatelessWidget {
             child: Column(children: [
               ClipRRect(borderRadius: BorderRadius.circular(16), child: Image.asset('assets/logo_round.png', width: 72)),
               const SizedBox(height: 6),
-              const Text('Замер полей · версия 4.2', style: TextStyle(fontWeight: FontWeight.w600)),
+              const Text('Замер полей · версия 4.3', style: TextStyle(fontWeight: FontWeight.w600)),
               const SizedBox(height: 2),
               Text('Разработано К(Ф)Х Осёнов', style: TextStyle(color: Agro.of(context).muted)),
             ]),
@@ -935,3 +939,277 @@ class _FortPageState extends State<_FortPage> {
     );
   }
 }
+
+
+// ---------------- Калибровка ----------------
+class _CalibPage extends StatefulWidget {
+  final AppSettings settings;
+  const _CalibPage({required this.settings});
+
+  @override
+  State<_CalibPage> createState() => _CalibPageState();
+}
+
+class _CalibPageState extends State<_CalibPage> {
+  AppSettings get s => widget.settings;
+  late final _e = TextEditingController(text: s.gpsCalibE.toStringAsFixed(2));
+  late final _n = TextEditingController(text: s.gpsCalibN.toStringAsFixed(2));
+
+  String _m(double v) => '${v >= 0 ? '+' : '−'}${v.abs().toStringAsFixed(2)} м';
+
+  Future<void> _save() async {
+    await s.save();
+    setState(() {
+      _e.text = s.gpsCalibE.toStringAsFixed(2);
+      _n.text = s.gpsCalibN.toStringAsFixed(2);
+    });
+  }
+
+  /// Выбор эталонной точки: ввод координат, метка или центр карты.
+  Future<LatLng?> _pickKnown() async {
+    final how = await showDialog<String>(
+      context: context,
+      builder: (ctx) => SimpleDialog(title: const Text('Где эталонная точка?'), children: [
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(ctx, 'coords'),
+          child: const ListTile(
+              leading: Icon(Icons.pin_drop),
+              title: Text('Ввести координаты'),
+              subtitle: Text('Межевой знак, пункт ГГС, угол из акта')),
+        ),
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(ctx, 'poi'),
+          child: const ListTile(leading: Icon(Icons.place), title: Text('Выбрать сохранённую метку')),
+        ),
+        SimpleDialogOption(
+          onPressed: () => Navigator.pop(ctx, 'center'),
+          child: ListTile(
+              leading: const Icon(Icons.center_focus_strong),
+              title: const Text('Центр карты сейчас'),
+              subtitle: Text(fmtCoord(AppBus.mapCenter, 0))),
+        ),
+      ]),
+    );
+    if (!mounted || how == null) return null;
+    switch (how) {
+      case 'center':
+        return AppBus.mapCenter;
+      case 'poi':
+        final pois = (await FieldStore.load()).where((e) => e.type == MeasureType.poi).toList();
+        if (!mounted) return null;
+        if (pois.isEmpty) {
+          toast(context, 'Сохранённых меток нет');
+          return null;
+        }
+        final r = await showDialog<FieldRecord>(
+          context: context,
+          builder: (ctx) => SimpleDialog(title: const Text('Метка'), children: [
+            for (final p in pois)
+              SimpleDialogOption(onPressed: () => Navigator.pop(ctx, p), child: Text('${p.name} · ${fmtCoord(p.points.first, 0)}')),
+          ]),
+        );
+        return r?.points.first;
+      default:
+        final c = TextEditingController();
+        final txt = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Координаты точки (WGS84)'),
+            content: TextField(
+              controller: c,
+              autofocus: true,
+              decoration: const InputDecoration(hintText: '51.123456, 71.123456'),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('OK')),
+            ],
+          ),
+        );
+        final ll = txt == null ? null : parseLatLng(txt);
+        if (txt != null && ll == null && mounted) toast(context, 'Не удалось разобрать координаты');
+        return ll;
+    }
+  }
+
+  Future<void> _calibrate() async {
+    final known = await _pickKnown();
+    if (known == null || !mounted) return;
+    final err = await PositionService.instance.ensurePermission();
+    if (err != null) {
+      if (mounted) toast(context, err);
+      return;
+    }
+    if (!mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Встаньте точно на точку'),
+        content: const Text('Держите телефон (или антенну приёмника) ровно над эталонной точкой и не двигайтесь '
+            '30 секунд — приложение усреднит координаты.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Начать')),
+        ],
+      ),
+    );
+    if (go != true || !mounted) return;
+    // меряем без текущей поправки
+    final was = s.gpsCalibOn;
+    s.gpsCalibOn = false;
+    final r = await GpsAverageDialog.show(context, 30, 50);
+    s.gpsCalibOn = was;
+    if (r == null || !mounted) return;
+    const d = Distance();
+    final north = d(LatLng(r.point.latitude, known.longitude), known) * (known.latitude >= r.point.latitude ? 1 : -1);
+    final east = d(LatLng(known.latitude, r.point.longitude), known) * (known.longitude >= r.point.longitude ? 1 : -1);
+    final total = d(r.point, known);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Результат калибровки'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          InfoRow('Ошибка GPS', '${total.toStringAsFixed(2)} м'),
+          InfoRow('Поправка на восток', _m(east)),
+          InfoRow('Поправка на север', _m(north)),
+          InfoRow('Точность замера', '±${r.accuracy.toStringAsFixed(2)} м (${r.samples} зам.)'),
+          if (total > 30)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text('Расхождение больше 30 м — проверьте, правильно ли выбрана точка.',
+                  style: TextStyle(color: Colors.orange)),
+            ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Не применять')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Применить')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    s
+      ..gpsCalibE = east
+      ..gpsCalibN = north
+      ..gpsCalibOn = true;
+    await _save();
+    if (mounted) toast(context, 'Поправка GPS применена');
+  }
+
+  String _layerName(String k) {
+    if (k.startsWith('base')) {
+      final i = int.tryParse(k.substring(4)) ?? 0;
+      return 'Подложка: ${i >= 0 && i < _baseNames.length ? _baseNames[i] : k}';
+    }
+    if (k.startsWith('cad1')) return 'Кадастр НСПД';
+    if (k.startsWith('cad2')) return 'Кадастр ЕГКН ${k.contains('_') ? '(район ${k.split('_').last})' : ''}';
+    if (k.startsWith('custom')) {
+      final i = int.tryParse(k.substring(6)) ?? -1;
+      return 'Свой слой: ${i >= 0 && i < s.customLayers.length ? s.customLayers[i].name : k}';
+    }
+    return k;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Калибровка')),
+      body: ListView(padding: const EdgeInsets.fromLTRB(14, 6, 14, 32), children: [
+        const SectionHeader('Поправка GPS', icon: Icons.gps_fixed),
+        _hint('Если GPS стабильно смещён (часто у приёмников без RTK и в старых системах координат), '
+            'встаньте на точку с известными координатами — приложение вычислит поправку и будет '
+            'применять её ко всем координатам: телефона, Bluetooth- и Wi-Fi-приёмника.'),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Применять поправку'),
+          subtitle: Text('Восток ${_m(s.gpsCalibE)}, север ${_m(s.gpsCalibN)}'),
+          value: s.gpsCalibOn,
+          onChanged: (v) {
+            s.gpsCalibOn = v;
+            _save();
+          },
+        ),
+        FilledButton.icon(
+          onPressed: _calibrate,
+          icon: const Icon(Icons.my_location),
+          label: const Text('Калибровать по известной точке'),
+        ),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(
+            child: TextField(
+              controller: _e,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+              decoration: const InputDecoration(labelText: 'Восток, м'),
+              onSubmitted: (v) {
+                s.gpsCalibE = double.tryParse(v.replaceAll(',', '.')) ?? s.gpsCalibE;
+                _save();
+              },
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: TextField(
+              controller: _n,
+              keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
+              decoration: const InputDecoration(labelText: 'Север, м'),
+              onSubmitted: (v) {
+                s.gpsCalibN = double.tryParse(v.replaceAll(',', '.')) ?? s.gpsCalibN;
+                _save();
+              },
+            ),
+          ),
+        ]),
+        TextButton(
+          onPressed: () {
+            s
+              ..gpsCalibE = 0
+              ..gpsCalibN = 0
+              ..gpsCalibOn = false;
+            _save();
+          },
+          child: const Text('Сбросить поправку GPS'),
+        ),
+        const SectionHeader('Положение снимков и кадастра', icon: Icons.open_with),
+        _hint('Спутниковые снимки и кадастровые слои часто сдвинуты на 1–10 м. Совместите снимок с вашими '
+            'GPS-точками или полями — сдвиг запомнится отдельно для каждой подложки и кадастра.'),
+        FilledButton.icon(
+          onPressed: () {
+            Navigator.popUntil(context, (r) => r.isFirst);
+            AppBus.tab.value = 0;
+            AppBus.calibrateLayers.value++;
+          },
+          icon: const Icon(Icons.map),
+          label: const Text('Калибровать на карте'),
+        ),
+        const SizedBox(height: 6),
+        if (s.layerOffsets.isEmpty) _hint('Пока ни один слой не сдвинут.'),
+        for (final e in s.layerOffsets.entries.toList())
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.layers),
+            title: Text(_layerName(e.key)),
+            subtitle: Text('Восток ${_m(e.value[0])}, север ${_m(e.value[1])}'),
+            trailing: IconButton(
+              tooltip: 'Сбросить',
+              icon: const Icon(Icons.restart_alt),
+              onPressed: () {
+                s.layerOffsets.remove(e.key);
+                _save();
+              },
+            ),
+          ),
+        const SectionHeader('Компас', icon: Icons.explore),
+        OutlinedButton.icon(
+          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => _CompassPage(settings: s))),
+          icon: const Icon(Icons.explore),
+          label: const Text('Калибровка компаса'),
+        ),
+      ]),
+    );
+  }
+}
+
+const _baseNames = [
+  'Схема OSM', 'Спутник Esri', 'Гибрид Esri', 'Рельеф', 'Яндекс схема', 'Яндекс спутник',
+  'Яндекс гибрид', '2ГИС', 'Google спутник', 'Google гибрид', 'Bing спутник',
+];

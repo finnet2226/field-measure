@@ -35,6 +35,12 @@ class AppBus {
   /// Показать на карте область (например, трек техники).
   static final fitPoints = ValueNotifier<List<LatLng>?>(null);
 
+  /// Центр карты (для калибровки GPS по точке на карте).
+  static LatLng mapCenter = const LatLng(50, 62);
+
+  /// Запрос открыть на карте режим калибровки подложки.
+  static final calibrateLayers = ValueNotifier<int>(0);
+
   static void fitOnMap(List<LatLng> pts) {
     fitPoints.value = pts;
     tab.value = 0;

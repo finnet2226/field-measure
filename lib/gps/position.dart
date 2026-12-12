@@ -222,9 +222,29 @@ class PositionService {
     _start();
   }
 
+  /// Калибровка: сдвиг координат на поправку (м на восток/север).
+  GpsFix calibrate(GpsFix f) {
+    if (!settings.gpsCalibOn || (settings.gpsCalibE == 0 && settings.gpsCalibN == 0)) return f;
+    final dLat = settings.gpsCalibN / 111320.0;
+    final dLon = settings.gpsCalibE / (111320.0 * math.cos(f.lat * math.pi / 180));
+    return GpsFix(
+      lat: f.lat + dLat,
+      lon: f.lon + dLon,
+      accuracy: f.accuracy,
+      altitude: f.altitude,
+      speed: f.speed,
+      heading: f.heading,
+      time: f.time,
+      quality: f.quality,
+      sats: f.sats,
+      source: f.source,
+    );
+  }
+
   void _emit(GpsFix f) {
-    last = f;
-    _ctrl.add(f);
+    final c = calibrate(f);
+    last = c;
+    _ctrl.add(c);
   }
 
   void _start() {
@@ -329,7 +349,7 @@ class PositionService {
       final p = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(accuracy: LocationAccuracy.best),
       ).timeout(timeout);
-      return GpsFix(
+      return calibrate(GpsFix(
         lat: p.latitude,
         lon: p.longitude,
         accuracy: p.accuracy,
@@ -337,7 +357,7 @@ class PositionService {
         speed: p.speed,
         heading: p.heading,
         time: p.timestamp,
-      );
+      ));
     }
     final c = Completer<GpsFix?>();
     late StreamSubscription<GpsFix> s;

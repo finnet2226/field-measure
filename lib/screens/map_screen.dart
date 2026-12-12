@@ -24,6 +24,7 @@ import '../geo/split.dart';
 import '../geo/track_tools.dart';
 import '../gps/position.dart';
 import '../map/layers.dart';
+import '../map/shifted_layer.dart';
 import '../map/tiles.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
@@ -73,6 +74,9 @@ class _MapScreenState extends State<MapScreen> {
   int? _selected;
   int? _dragIndex;
   (int, int)? _selHole; // выбранная точка выреза: (вырез, точка)
+  String? _calibKey; // калибруемый слой
+  String _calibTitle = '';
+  double _calibStep = 1.0;
   (int, int)? _dragHole;
   FieldRecord? _picked; // выделенное поле (всплывающая карточка)
   bool _cardOpen = false;
@@ -112,6 +116,7 @@ class _MapScreenState extends State<MapScreen> {
     AppBus.mapAction.addListener(_onBusAction);
     AppBus.dataChanged.addListener(_reloadSaved);
     AppBus.fitPoints.addListener(_onFit);
+    AppBus.calibrateLayers.addListener(_startCalibration);
   }
 
   void _onFit() {
@@ -134,6 +139,7 @@ class _MapScreenState extends State<MapScreen> {
     AppBus.mapAction.removeListener(_onBusAction);
     AppBus.dataChanged.removeListener(_reloadSaved);
     AppBus.fitPoints.removeListener(_onFit);
+    AppBus.calibrateLayers.removeListener(_startCalibration);
     _gpsSub?.cancel();
     _compassSub?.cancel();
     _compass?.dispose();
@@ -985,6 +991,15 @@ class _MapScreenState extends State<MapScreen> {
                   onChanged: (v) => upd(() => _s.miniMap = v),
                 ),
                 const SizedBox(height: 8),
+                OutlinedButton.icon(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _startCalibration();
+                  },
+                  icon: const Icon(Icons.open_with),
+                  label: const Text('Калибровать положение снимка / кадастра'),
+                ),
+                const SizedBox(height: 8),
                 FilledButton.tonalIcon(
                   onPressed: () {
                     Navigator.pop(ctx);
@@ -1734,6 +1749,7 @@ class _MapScreenState extends State<MapScreen> {
             onTap: _onTap,
             onPositionChanged: (cam, gesture) {
               _center = cam.center;
+              AppBus.mapCenter = cam.center;
               _zoom = cam.zoom;
               _visible = cam.visibleBounds;
               final rot = cam.rotation;
@@ -1747,15 +1763,15 @@ class _MapScreenState extends State<MapScreen> {
               }
             },
             interactionOptions: InteractionOptions(
-              flags: (_dragIndex != null || _dragHole != null)
+              flags: (_dragIndex != null || _dragHole != null || _calibKey != null)
                   ? InteractiveFlag.none
                   : InteractiveFlag.all & ~InteractiveFlag.rotate,
             ),
           ),
           children: [
-            for (final l in act.base) l.layer,
-            if (act.custom != null) Opacity(opacity: _s.opacity, child: act.custom!.layer),
-            if (act.cadastre != null) Opacity(opacity: _s.opacity, child: act.cadastre!.layer),
+            for (final l in act.base) _shifted(_baseKey, l.layer),
+            if (act.custom != null) _shifted(_customKey, Opacity(opacity: _s.opacity, child: act.custom!.layer)),
+            if (act.cadastre != null) _shifted(_cadKey, Opacity(opacity: _s.opacity, child: act.cadastre!.layer)),
             if (_s.fortEnabled && _s.fortShowZones) ..._fortZonesLayers(),
             PolygonLayer(polygons: polygons),
             PolylineLayer(polylines: polylines),
@@ -1816,7 +1832,23 @@ class _MapScreenState extends State<MapScreen> {
             const SimpleAttributionWidget(source: Text('© OSM, Esri, Яндекс, 2ГИС, Google, Bing · НСПД · ЕГКН')),
           ],
         ),
+        // калибровка: жест сдвигает снимок
+        if (_calibKey != null)
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanUpdate: (d) {
+                final r = _rotation * math.pi / 180;
+                // экранный сдвиг → сдвиг на местности (с учётом поворота карты)
+                final dx = d.delta.dx * math.cos(-r) - d.delta.dy * math.sin(-r);
+                final dy = d.delta.dx * math.sin(-r) + d.delta.dy * math.cos(-r);
+                _nudge(dx * _mpp, -dy * _mpp);
+              },
+            ),
+          ),
+        if (_calibKey != null) Positioned(top: 8, left: 8, right: 8, child: _calibPanel()),
         // режимы
+        if (_calibKey == null)
         Positioned(
           top: 8,
           left: 0,
@@ -1990,6 +2022,106 @@ class _MapScreenState extends State<MapScreen> {
               ),
             ),
           ),
+      ]),
+    );
+  }
+
+  // ================= калибровка слоёв =================
+
+  String get _baseKey => 'base${_s.baseMap}';
+  String get _customKey => 'custom${_s.activeCustomLayer}';
+  String get _cadKey =>
+      'cad${_s.cadastre.index}${_s.cadastre == CadastreSource.gov4c ? '_${_s.gov4cDistrict}' : ''}';
+
+  Widget _shifted(String key, Widget child) {
+    final o = _s.layerOffsets[key];
+    if (o == null) return child;
+    return ShiftedLayer(east: o[0], north: o[1], child: child);
+  }
+
+  void _nudge(double east, double north) {
+    final k = _calibKey;
+    if (k == null) return;
+    final o = _s.layerOffsets[k] ?? [0.0, 0.0];
+    setState(() => _s.layerOffsets[k] = [o[0] + east, o[1] + north]);
+  }
+
+  Future<void> _startCalibration() async {
+    final act = _active;
+    final targets = <(String, String)>[
+      (_baseKey, 'Подложка: ${baseMapNames[_s.baseMap]}'),
+      if (act.cadastre != null) (_cadKey, act.cadastre!.title),
+      if (act.custom != null) (_customKey, 'Свой слой: ${act.custom!.title}'),
+    ];
+    if (!mounted) return;
+    final pick = targets.length == 1
+        ? targets.first
+        : await showDialog<(String, String)>(
+            context: context,
+            builder: (ctx) => SimpleDialog(
+              title: const Text('Что калибровать?'),
+              children: [
+                for (final t in targets)
+                  SimpleDialogOption(onPressed: () => Navigator.pop(ctx, t), child: Text(t.$2)),
+              ],
+            ),
+          );
+    if (pick == null) return;
+    setState(() {
+      _calibKey = pick.$1;
+      _calibTitle = pick.$2;
+      _picked = null;
+    });
+  }
+
+  Widget _calibPanel() {
+    final a = Agro.of(context);
+    final o = _s.layerOffsets[_calibKey] ?? [0.0, 0.0];
+    String f(double v) => '${v >= 0 ? '+' : '−'}${v.abs().toStringAsFixed(1)} м';
+    Widget arrow(IconData i, double e, double n) => IconButton.filledTonal(
+          onPressed: () => _nudge(e * _calibStep, n * _calibStep),
+          icon: Icon(i),
+        );
+    return _panel(
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Text('Калибровка: $_calibTitle', style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 16)),
+        Text('Двигайте снимок пальцем, пока он не совпадёт с вашими полями и точками GPS. '
+            'Стрелки — точная подстройка.', style: TextStyle(color: a.muted, fontSize: 12)),
+        const SizedBox(height: 6),
+        Row(children: [
+          Expanded(child: Text('Восток ${f(o[0])}\nСевер ${f(o[1])}', style: const TextStyle(fontWeight: FontWeight.w600))),
+          Column(children: [
+            arrow(Icons.keyboard_arrow_up, 0, 1),
+            Row(mainAxisSize: MainAxisSize.min, children: [
+              arrow(Icons.keyboard_arrow_left, -1, 0),
+              const SizedBox(width: 4),
+              arrow(Icons.keyboard_arrow_right, 1, 0),
+            ]),
+            arrow(Icons.keyboard_arrow_down, 0, -1),
+          ]),
+        ]),
+        Wrap(spacing: 6, children: [
+          for (final st in [0.2, 1.0, 5.0])
+            ChoiceChip(label: Text('шаг ${st == 0.2 ? '0,2' : st.toStringAsFixed(0)} м'), selected: _calibStep == st,
+                onSelected: (_) => setState(() => _calibStep = st)),
+        ]),
+        const SizedBox(height: 6),
+        Row(children: [
+          TextButton(
+            onPressed: () => setState(() => _s.layerOffsets.remove(_calibKey)),
+            child: const Text('Сброс'),
+          ),
+          const Spacer(),
+          FilledButton.icon(
+            onPressed: () {
+              _s.save();
+              setState(() => _calibKey = null);
+              toast(context, 'Смещение сохранено');
+            },
+            icon: const Icon(Icons.check),
+            label: const Text('Готово'),
+          ),
+        ]),
       ]),
     );
   }
