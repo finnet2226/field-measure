@@ -36,6 +36,10 @@ jobs:
       - name: Тесты
         run: flutter test
 
+      - name: Тесты
+        continue-on-error: true
+        run: flutter test
+
       - name: Сборка APK
         run: flutter build apk --release --split-per-abi
 
