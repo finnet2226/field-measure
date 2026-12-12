@@ -1,16 +1,14 @@
 import 'package:flutter/material.dart';
 
+import '../app_bus.dart';
 import '../data/export.dart';
+import '../data/importers.dart';
 import '../data/storage.dart';
 import '../data/units.dart';
+import '../geo/geom_ops.dart';
+import '../ui/widgets.dart';
 import 'record_editor.dart';
-
-/// Что показать на карте: один или несколько замеров; edit — открыть контур на правку.
-class FieldAction {
-  final List<FieldRecord> records;
-  final bool edit;
-  FieldAction(this.records, {this.edit = false});
-}
+import 'trash_screen.dart';
 
 enum _Sort { date, name, area }
 
@@ -41,6 +39,13 @@ class _FieldsScreenState extends State<FieldsScreen> {
     super.initState();
     _season = null;
     _reload();
+    AppBus.dataChanged.addListener(_reload);
+  }
+
+  @override
+  void dispose() {
+    AppBus.dataChanged.removeListener(_reload);
+    super.dispose();
   }
 
   Future<void> _reload() async {
@@ -113,7 +118,7 @@ class _FieldsScreenState extends State<FieldsScreen> {
 
   Future<void> _import() async {
     try {
-      final res = await pickAndImport();
+      final res = await pickAndImportAny(context);
       if (res == null) return;
       if (res.isEmpty) {
         _toast('В файле не найдено объектов');
@@ -123,7 +128,7 @@ class _FieldsScreenState extends State<FieldsScreen> {
         if (r.season.isEmpty) r.season = s.currentSeason;
       }
       await FieldStore.addAll(res);
-      await _reload();
+      AppBus.changed();
       _toast('Импортировано: ${res.length}');
     } catch (e) {
       _toast('Ошибка импорта: ${e.toString().replaceFirst('Exception: ', '')}');
@@ -195,6 +200,8 @@ class _FieldsScreenState extends State<FieldsScreen> {
                   group: c.group,
                   season: v,
                   color: c.color,
+                  holes: c.holes,
+                  lineage: c.lineage,
                 ))
             .toList();
         await FieldStore.addAll(copies);
@@ -209,14 +216,43 @@ class _FieldsScreenState extends State<FieldsScreen> {
         await _export(list);
         return;
       case 'show':
-        Navigator.pop(context, FieldAction(list));
+        AppBus.showOnMap(FieldAction(list));
         return;
+      case 'merge':
+        final areas = list.where((e) => e.type == MeasureType.area).toList();
+        if (areas.length < 2) {
+          _toast('Выберите минимум два поля (площади)');
+          return;
+        }
+        Shape? u;
+        try {
+          u = unionShapes(areas.map((e) => Shape(e.points, e.holes)).toList());
+        } catch (e) {
+          _toast('Ошибка: $e');
+          return;
+        }
+        if (u == null) {
+          _toast('Поля не соприкасаются — объединить в один контур нельзя');
+          return;
+        }
+        final first = areas.first;
+        final merged = first.copy()
+          ..points = u.outer
+          ..holes = u.holes
+          ..updated = DateTime.now();
+        final j = merged.toJson()
+          ..['id'] = FieldStore.newId()
+          ..['name'] = '${first.name} (объединено)'
+          ..['lineage'] = null;
+        await FieldStore.addAll([FieldRecord.fromJson(j)]);
+        await FieldStore.removeAll(areas.map((e) => e.id).toSet());
+        _toast('Объединено ${areas.length} поля: ${fmtArea(u.area, s.areaUnit)}. Исходные — в корзине.');
       case 'delete':
         final ok = await showDialog<bool>(
           context: context,
           builder: (ctx) => AlertDialog(
             title: Text('Удалить ${list.length} шт.?'),
-            content: const Text('Это нельзя отменить. Можно вместо этого переместить в архив.'),
+            content: const Text('Записи попадут в корзину и будут храниться 30 дней.'),
             actions: [
               TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
               FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Удалить')),
@@ -225,10 +261,10 @@ class _FieldsScreenState extends State<FieldsScreen> {
         );
         if (ok != true) return;
         await FieldStore.removeAll(list.map((e) => e.id).toSet());
-        _toast('Удалено: ${list.length}');
+        _toast('В корзине: ${list.length}');
     }
     _sel.clear();
-    await _reload();
+    AppBus.changed();
   }
 
   Future<void> _renameGroup(String g) async {
@@ -287,16 +323,16 @@ class _FieldsScreenState extends State<FieldsScreen> {
       onLongPress: () => setState(() => checked ? _sel.remove(f.id) : _sel.add(f.id)),
       onTap: selecting
           ? () => setState(() => checked ? _sel.remove(f.id) : _sel.add(f.id))
-          : () => Navigator.pop(context, FieldAction([f])),
+          : () => AppBus.showOnMap(FieldAction([f])),
       trailing: selecting
           ? null
           : PopupMenuButton<String>(
               onSelected: (v) {
                 switch (v) {
                   case 'show':
-                    Navigator.pop(context, FieldAction([f]));
+                    AppBus.showOnMap(FieldAction([f]));
                   case 'edit':
-                    Navigator.pop(context, FieldAction([f], edit: true));
+                    AppBus.showOnMap(FieldAction([f], edit: true));
                   case 'card':
                     _openCard(f);
                   case 'export':
@@ -388,7 +424,8 @@ class _FieldsScreenState extends State<FieldsScreen> {
                       const PopupMenuItem(value: 'copy', child: Text('Копировать в новый сезон…')),
                       PopupMenuItem(value: 'archive', child: Text(_archive ? 'Вернуть из архива' : 'В архив')),
                       const PopupMenuItem(value: 'export', child: Text('Экспорт…')),
-                      const PopupMenuItem(value: 'delete', child: Text('Удалить')),
+                      const PopupMenuItem(value: 'merge', child: Text('Объединить поля в одно')),
+                      const PopupMenuItem(value: 'delete', child: Text('Удалить в корзину')),
                     ],
                   ),
                 ],
@@ -397,8 +434,14 @@ class _FieldsScreenState extends State<FieldsScreen> {
                 title: Text(_archive ? 'Архив' : 'Мои замеры'),
                 actions: [
                   IconButton(
+                    icon: const Icon(Icons.delete_outline),
+                    tooltip: 'Корзина',
+                    onPressed: () => Navigator.push(
+                        context, MaterialPageRoute(builder: (_) => TrashScreen(settings: s))),
+                  ),
+                  IconButton(
                       icon: const Icon(Icons.file_open),
-                      tooltip: 'Импорт KML/KMZ/GeoJSON',
+                      tooltip: 'Импорт файлов',
                       onPressed: _import),
                   if (vis.isNotEmpty)
                     IconButton(
@@ -431,7 +474,7 @@ class _FieldsScreenState extends State<FieldsScreen> {
               ),
         body: _loading
             ? const Center(child: CircularProgressIndicator())
-            : Column(children: [
+            : AgroBackground(child: Column(children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
                   child: Row(children: [
@@ -507,7 +550,7 @@ class _FieldsScreenState extends State<FieldsScreen> {
                       ? Center(child: Text(_archive ? 'Архив пуст' : 'Нет замеров'))
                       : ListView(children: _grouped ? _groupedList(vis) : vis.map(_tile).toList()),
                 ),
-              ]),
+              ])),
       ),
     );
   }

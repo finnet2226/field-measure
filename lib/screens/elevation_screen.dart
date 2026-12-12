@@ -22,6 +22,7 @@ class _Sample {
   final LatLng p;
   final double d; // расстояние от начала, м
   double h = 0;
+  int gi = -1, gj = -1; // позиция в сетке внутри поля
   _Sample(this.p, this.d);
 }
 
@@ -29,6 +30,7 @@ class _ElevationScreenState extends State<ElevationScreen> {
   static const _dist = Distance();
   List<_Sample>? _s;
   List<_Sample>? _inner; // точки внутри поля (сетка) для перепада
+  double _dxM = 0, _dyM = 0; // шаг сетки, м
   String? _error;
 
   @override
@@ -119,10 +121,17 @@ class _ElevationScreenState extends State<ElevationScreen> {
         for (var i = 1; i < 11; i++) {
           for (var j = 1; j < 11; j++) {
             final p = LatLng(minLa + (maxLa - minLa) * i / 11, minLo + (maxLo - minLo) * j / 11);
-            if (_inside(p, r.points)) inner.add(_Sample(p, 0));
+            if (_inside(p, r.points)) {
+              inner.add(_Sample(p, 0)
+                ..gi = i
+                ..gj = j);
+            }
           }
         }
         all.addAll(inner);
+        final midLat = (minLa + maxLa) / 2;
+        _dyM = _dist(LatLng(minLa, minLo), LatLng(maxLa, minLo)) / 11;
+        _dxM = _dist(LatLng(midLat, minLo), LatLng(midLat, maxLo)) / 11;
       }
       await _fetch(all);
       if (mounted) {
@@ -175,6 +184,22 @@ class _ElevationScreenState extends State<ElevationScreen> {
     final fieldGrade = span > 0 ? (hMax - hMin) / span * 100 : 0.0;
     final isArea = widget.record.type == MeasureType.area;
     final color = Theme.of(context).colorScheme.primary;
+    // площадь по поверхности рельефа: средний коэффициент sqrt(1 + gx² + gy²) по сетке
+    double? surfaceRatio;
+    final inner = _inner;
+    if (isArea && inner != null && inner.length >= 4 && _dxM > 0 && _dyM > 0) {
+      final grid = {for (final e in inner) (e.gi, e.gj): e.h};
+      var sum = 0.0, n = 0;
+      for (final e in inner) {
+        final l = grid[(e.gi, e.gj - 1)], r = grid[(e.gi, e.gj + 1)];
+        final dn = grid[(e.gi - 1, e.gj)], up = grid[(e.gi + 1, e.gj)];
+        final gx = (l != null && r != null) ? (r - l) / (2 * _dxM) : (r != null ? (r - e.h) / _dxM : (l != null ? (e.h - l) / _dxM : 0.0));
+        final gy = (dn != null && up != null) ? (up - dn) / (2 * _dyM) : (up != null ? (up - e.h) / _dyM : (dn != null ? (e.h - dn) / _dyM : 0.0));
+        sum += math.sqrt(1 + gx * gx + gy * gy);
+        n++;
+      }
+      if (n > 0) surfaceRatio = sum / n;
+    }
 
     Widget row(String a, String b) => Padding(
           padding: const EdgeInsets.symmetric(vertical: 3),
@@ -200,6 +225,10 @@ class _ElevationScreenState extends State<ElevationScreen> {
       row('Средний уклон по профилю', '${nSlope == 0 ? 0 : (sumSlope / nSlope).toStringAsFixed(1)} %'),
       row('Максимальный уклон', '${maxSlope.toStringAsFixed(1)} %'),
       if (isArea) row('Уклон поля (от низшей к высшей точке)', '${fieldGrade.toStringAsFixed(1)} %'),
+      if (isArea) row('Площадь на карте (проекция)', fmtArea(widget.record.area, st.areaUnit)),
+      if (isArea && surfaceRatio != null)
+        row('Площадь по поверхности рельефа',
+            '${fmtArea(widget.record.area * surfaceRatio, st.areaUnit)} (+${((surfaceRatio - 1) * 100).toStringAsFixed(2)} %)'),
       row('Длина профиля', fmtLength(s.last.d, st.lengthUnit)),
       const SizedBox(height: 16),
       const Text(

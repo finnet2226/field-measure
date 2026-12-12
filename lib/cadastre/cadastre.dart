@@ -184,6 +184,19 @@ class ParcelInfo {
   final List<LatLng>? outline;
 
   ParcelInfo(this.source, this.fields, this.outline);
+
+  /// Кадастровый номер (если сервер его вернул).
+  String? get cadNumber {
+    for (final e in fields) {
+      if (e.key == 'Кадастровый номер') return e.value;
+    }
+    for (final e in fields) {
+      if (RegExp(r'^\d{2}:\d{2}:\d{6,7}:\d+$').hasMatch(e.value.trim())) return e.value.trim();
+    }
+    return null;
+  }
+
+  bool get russia => source == 'НСПД';
 }
 
 const _labels = {
@@ -216,7 +229,7 @@ void _flatten(String prefix, dynamic v, List<MapEntry<String, String>> out) {
   }
 }
 
-List<LatLng>? _outline(dynamic geom) {
+List<LatLng>? _outline(dynamic geom, int epsg) {
   if (geom is! Map) return null;
   dynamic ring;
   if (geom['type'] == 'Polygon') ring = (geom['coordinates'] as List).first;
@@ -229,19 +242,23 @@ List<LatLng>? _outline(dynamic geom) {
     final x = (c[0] as num).toDouble(), y = (c[1] as num).toDouble();
     if (x.abs() <= 180 && y.abs() <= 90) {
       pts.add(LatLng(y, x));
-    } else if (x.abs() < 2.1e7 && y.abs() < 2.1e7 && y.abs() > 1e6 && x.abs() > 1e5) {
+    } else if (epsg >= 32601 && epsg <= 32760) {
+      final ll = Utm.toLatLon(x, y, epsg % 100, south: epsg > 32700);
+      pts.add(LatLng(ll[0], ll[1])); // UTM района (ЕГКН)
+    } else if (x.abs() < 2.1e7 && y.abs() < 2.1e7) {
       pts.add(fromMerc(x, y)); // EPSG:3857
     } else {
-      return null; // UTM и прочие — не конвертируем
+      return null;
     }
   }
   if (pts.length > 2 && pts.first == pts.last) pts.removeLast();
   return pts.length >= 3 ? pts : null;
 }
 
-ParcelInfo? _parse(String source, String body) {
+ParcelInfo? _parse(String source, String body, int epsg) {
   final data = jsonDecode(body);
-  final feats = (data is Map ? data['features'] : null) as List?;
+  var feats = (data is Map ? data['features'] : null) as List?;
+  if (feats == null && data is Map && data['data'] is Map) feats = (data['data'] as Map)['features'] as List?;
   if (feats == null || feats.isEmpty) return null;
   final f = feats.first as Map;
   final raw = <MapEntry<String, String>>[];
@@ -258,7 +275,7 @@ ParcelInfo? _parse(String source, String body) {
       rest.add(e);
     }
   }
-  return ParcelInfo(source, [...known, ...rest], _outline(f['geometry']));
+  return ParcelInfo(source, [...known, ...rest], _outline(f['geometry'], epsg));
 }
 
 /// GetFeatureInfo по точке. Бросает исключение с понятным текстом.
@@ -342,5 +359,36 @@ Future<ParcelInfo?> fetchParcelInfo(
   if (!body.trimLeft().startsWith('{')) {
     throw Exception('$name вернул не JSON: ${body.substring(0, math.min(160, body.length))}');
   }
-  return _parse(name, body);
+  return _parse(name, body, epsg);
+}
+
+/// Поиск участка по кадастровому номеру (НСПД, Россия).
+Future<ParcelInfo?> searchCadastral(String number) async {
+  final q = number.trim();
+  final uri = Uri.parse('https://nspd.gov.ru/api/geoportal/v2/search/geoportal')
+      .replace(queryParameters: {'thematicSearchId': '1', 'query': q});
+  final r = await sharedClient.get(uri, headers: nspdHeaders()).timeout(const Duration(seconds: 25));
+  if (r.statusCode == 404 || r.statusCode == 204) return null;
+  if (r.statusCode != 200) {
+    throw Exception('НСПД ответил ${r.statusCode}'
+        '${r.statusCode == 403 ? ' (доступ из-за пределов РФ или через VPN закрыт)' : ''}');
+  }
+  return _parse('НСПД', utf8.decode(r.bodyBytes), 3857);
+}
+
+/// Ссылки на государственные сервисы по участку.
+List<MapEntry<String, Uri>> parcelLinks(ParcelInfo info) {
+  final n = info.cadNumber;
+  if (info.russia) {
+    return [
+      if (n != null)
+        MapEntry('Открыть на НСПД', Uri.parse('https://nspd.gov.ru/map?thematic=PKK&query=${Uri.encodeComponent(n)}')),
+      MapEntry('Госуслуги: выписка из ЕГРН', Uri.parse('https://www.gosuslugi.ru/')),
+      MapEntry('Росреестр', Uri.parse('https://rosreestr.gov.ru/')),
+    ];
+  }
+  return [
+    MapEntry('Открыть кадастровую карту ЕГКН', Uri.parse('https://map.gov4c.kz/egkn/')),
+    MapEntry('egov.kz: услуги по земле и недвижимости', Uri.parse('https://egov.kz/cms/ru')),
+  ];
 }

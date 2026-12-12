@@ -37,6 +37,37 @@ class Utm {
   static double _sinh(double x) => (math.exp(x) - math.exp(-x)) / 2;
   static double _cosh(double x) => (math.exp(x) + math.exp(-x)) / 2;
 
+  static final List<double> _beta = [
+    _n / 2 - 2 * _n * _n / 3 + 37 * _n * _n * _n / 96,
+    _n * _n / 48 + _n * _n * _n / 15,
+    17 * _n * _n * _n / 480,
+  ];
+  static final List<double> _delta = [
+    2 * _n - 2 * _n * _n / 3 - 2 * _n * _n * _n,
+    7 * _n * _n / 3 - 8 * _n * _n * _n / 5,
+    56 * _n * _n * _n / 15,
+  ];
+
+  /// Обратное преобразование UTM → [широта, долгота] (точность < 1 мм).
+  static List<double> toLatLon(double easting, double northing, int zone, {bool south = false}) {
+    final n = south ? northing - 10000000 : northing;
+    final xi = n / (_k0 * _bigA);
+    final eta = (easting - 500000) / (_k0 * _bigA);
+    var xp = xi, ep = eta;
+    for (var j = 1; j <= 3; j++) {
+      final b = _beta[j - 1];
+      xp -= b * math.sin(2 * j * xi) * _cosh(2 * j * eta);
+      ep -= b * math.cos(2 * j * xi) * _sinh(2 * j * eta);
+    }
+    final chi = math.asin(math.sin(xp) / _cosh(ep));
+    var phi = chi;
+    for (var j = 1; j <= 3; j++) {
+      phi += _delta[j - 1] * math.sin(2 * j * chi);
+    }
+    final lam = math.atan2(_sinh(ep), math.cos(xp));
+    return [phi * 180 / math.pi, zone * 6 - 183 + lam * 180 / math.pi];
+  }
+
   static Utm fromLatLon(double lat, double lon, {int? zone}) {
     final z = zone ?? zoneFor(lon);
     final lam = (lon - (z * 6 - 183)) * math.pi / 180;

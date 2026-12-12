@@ -2,13 +2,13 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../data/storage.dart';
 import '../data/units.dart';
 import '../geo/compass.dart';
 import '../geo/coords.dart';
+import '../gps/position.dart';
 
 /// Компас и навигация к точке (метке, углу или центру поля).
 class NavigateScreen extends StatefulWidget {
@@ -25,9 +25,9 @@ class NavigateScreen extends StatefulWidget {
 class _NavigateScreenState extends State<NavigateScreen> {
   final _compass = CompassService();
   StreamSubscription<double>? _cSub;
-  StreamSubscription<Position>? _gSub;
+  StreamSubscription<GpsFix>? _gSub;
   double? _heading; // компас
-  Position? _pos;
+  GpsFix? _pos;
   String? _error;
 
   static const _dist = Distance();
@@ -35,22 +35,21 @@ class _NavigateScreenState extends State<NavigateScreen> {
   @override
   void initState() {
     super.initState();
-    _compass.start();
-    _cSub = _compass.stream.listen((h) => setState(() => _heading = h));
+    if (widget.settings.compassEnabled) _compass.start();
+    _cSub = _compass.stream.listen((h) => setState(() => _heading = (h + widget.settings.compassOffset + 360) % 360));
     _startGps();
   }
 
   Future<void> _startGps() async {
     try {
-      var p = await Geolocator.checkPermission();
-      if (p == LocationPermission.denied) p = await Geolocator.requestPermission();
-      if (p == LocationPermission.denied || p == LocationPermission.deniedForever) {
-        setState(() => _error = 'Нет доступа к геолокации');
+      final err = await PositionService.instance.ensurePermission();
+      if (err != null) {
+        setState(() => _error = err);
         return;
       }
-      _gSub = Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 0),
-      ).listen((pos) => setState(() => _pos = pos), onError: (e) => setState(() => _error = '$e'));
+      _gSub = PositionService.instance
+          .stream()
+          .listen((pos) => setState(() => _pos = pos), onError: (e) => setState(() => _error = '$e'));
     } catch (e) {
       setState(() => _error = '$e');
     }
@@ -73,7 +72,7 @@ class _NavigateScreenState extends State<NavigateScreen> {
   Widget build(BuildContext context) {
     final s = widget.settings;
     final pos = _pos;
-    final me = pos == null ? null : LatLng(pos.latitude, pos.longitude);
+    final me = pos == null ? null : LatLng(pos.lat, pos.lon);
     // если компаса нет — используем направление движения по GPS
     double? heading = _heading;
     var headingSrc = 'компас';

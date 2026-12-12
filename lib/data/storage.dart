@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../cadastre/cadastre.dart';
 import '../geo/measure.dart';
+import 'secure.dart';
 
 /// Тип замера: площадь (полигон), расстояние (линия), точка интереса.
 enum MeasureType { area, distance, poi }
@@ -41,6 +42,14 @@ class FieldRecord {
   bool archived;
   int color;
   List<String> photos;
+  List<List<LatLng>> holes; // вырезы (пруд, овраг, столбы)
+  String crop; // культура сезона
+  String lineage; // связь одного поля между сезонами
+  double strokeWidth;
+  bool dashed;
+  double fillOpacity;
+  int hatch; // 0 по культуре, 1 нет, 2..6 — вид штриховки
+  DateTime? deletedAt; // в корзине
 
   FieldRecord({
     required this.id,
@@ -55,10 +64,29 @@ class FieldRecord {
     this.archived = false,
     this.color = 0xFFFFEB3B,
     List<String>? photos,
+    List<List<LatLng>>? holes,
+    this.crop = '',
+    String? lineage,
+    this.strokeWidth = 2.5,
+    this.dashed = false,
+    this.fillOpacity = 0.2,
+    this.hatch = 0,
+    this.deletedAt,
   })  : updated = updated ?? created,
-        photos = photos ?? [];
+        photos = photos ?? [],
+        holes = holes ?? [],
+        lineage = lineage ?? id;
 
-  double get area => type == MeasureType.area ? Measure.area(points) : 0;
+  bool get deleted => deletedAt != null;
+
+  /// Площадь брутто (по внешнему контуру).
+  double get grossArea => type == MeasureType.area ? Measure.area(points) : 0;
+
+  /// Площадь вырезов.
+  double get holesArea => holes.fold<double>(0, (a, h) => a + Measure.area(h));
+
+  /// Площадь нетто (за вычетом вырезов).
+  double get area => type == MeasureType.area ? (grossArea - holesArea).clamp(0, double.infinity).toDouble() : 0;
   double get perimeter => switch (type) {
         MeasureType.area => Measure.length(points),
         MeasureType.distance => Measure.length(points, closed: false),
@@ -87,6 +115,14 @@ class FieldRecord {
         'archived': archived,
         'color': color,
         'photos': photos,
+        'holes': holes.map((h) => h.map((p) => [p.latitude, p.longitude]).toList()).toList(),
+        'crop': crop,
+        'lineage': lineage,
+        'strokeWidth': strokeWidth,
+        'dashed': dashed,
+        'fillOpacity': fillOpacity,
+        'hatch': hatch,
+        'deletedAt': deletedAt?.toIso8601String(),
         'created': created.toIso8601String(),
         'updated': updated.toIso8601String(),
         'points': points.map((p) => [p.latitude, p.longitude]).toList(),
@@ -103,6 +139,18 @@ class FieldRecord {
         archived: (j['archived'] ?? false) as bool,
         color: (j['color'] ?? 0xFFFFEB3B) as int,
         photos: ((j['photos'] ?? []) as List).cast<String>(),
+        holes: ((j['holes'] ?? []) as List)
+            .map((h) => (h as List)
+                .map((p) => LatLng((p[0] as num).toDouble(), (p[1] as num).toDouble()))
+                .toList())
+            .toList(),
+        crop: (j['crop'] ?? '') as String,
+        lineage: j['lineage'] as String?,
+        strokeWidth: ((j['strokeWidth'] ?? 2.5) as num).toDouble(),
+        dashed: (j['dashed'] ?? false) as bool,
+        fillOpacity: ((j['fillOpacity'] ?? 0.2) as num).toDouble(),
+        hatch: (j['hatch'] ?? 0) as int,
+        deletedAt: j['deletedAt'] == null ? null : DateTime.parse(j['deletedAt'] as String),
         created: DateTime.parse(j['created'] as String),
         updated: j['updated'] == null ? null : DateTime.parse(j['updated'] as String),
         points: (j['points'] as List)
@@ -125,21 +173,40 @@ class FieldStore {
     return d;
   }
 
-  static Future<List<FieldRecord>> load() async {
+  /// Шифровать файл замеров (включается в Настройках → Защита).
+  static bool encrypt = false;
+
+  /// Все записи, включая корзину.
+  static Future<List<FieldRecord>> loadAll() async {
     final f = await _file();
     if (!await f.exists()) return [];
     try {
-      final list = jsonDecode(await f.readAsString()) as List;
-      return list.map((e) => FieldRecord.fromJson(e as Map<String, dynamic>)).toList();
+      final raw = await Secure.decrypt(await f.readAsString());
+      final list = jsonDecode(raw) as List;
+      final all = list.map((e) => FieldRecord.fromJson(e as Map<String, dynamic>)).toList();
+      // автоочистка корзины старше 30 дней
+      final limit = DateTime.now().subtract(const Duration(days: 30));
+      final purge = all.where((e) => e.deletedAt != null && e.deletedAt!.isBefore(limit)).toList();
+      if (purge.isNotEmpty) {
+        all.removeWhere(purge.contains);
+        await saveAll(all);
+      }
+      return all;
     } catch (_) {
       return [];
     }
   }
 
+  /// Записи без корзины.
+  static Future<List<FieldRecord>> load() async => (await loadAll()).where((e) => !e.deleted).toList();
+
+  static Future<List<FieldRecord>> trash() async => (await loadAll()).where((e) => e.deleted).toList();
+
   static Future<void> saveAll(List<FieldRecord> items) async {
     final f = await _file();
     final tmp = File('${f.path}.tmp');
-    await tmp.writeAsString(jsonEncode(items.map((e) => e.toJson()).toList()));
+    final json = jsonEncode(items.map((e) => e.toJson()).toList());
+    await tmp.writeAsString(encrypt ? await Secure.encrypt(json) : json);
     if (await f.exists()) await f.delete();
     await tmp.rename(f.path);
   }
@@ -148,7 +215,7 @@ class FieldStore {
   static Future<void> upsert(FieldRecord r) => upsertAll([r]);
 
   static Future<void> upsertAll(List<FieldRecord> rs) async {
-    final all = await load();
+    final all = await loadAll();
     for (final r in rs) {
       final i = all.indexWhere((e) => e.id == r.id);
       if (i >= 0) {
@@ -162,12 +229,39 @@ class FieldStore {
 
   static Future<void> addAll(List<FieldRecord> rs) => upsertAll(rs);
 
+  /// Удаление в корзину (хранится 30 дней).
   static Future<void> remove(String id) => removeAll({id});
 
   static Future<void> removeAll(Set<String> ids) async {
-    final all = await load();
+    final all = await loadAll();
+    final now = DateTime.now();
+    for (final e in all) {
+      if (ids.contains(e.id)) e.deletedAt = now;
+    }
+    await saveAll(all);
+  }
+
+  static Future<void> restore(Set<String> ids) async {
+    final all = await loadAll();
+    for (final e in all) {
+      if (ids.contains(e.id)) e.deletedAt = null;
+    }
+    await saveAll(all);
+  }
+
+  /// Удалить навсегда.
+  static Future<void> purge(Set<String> ids) async {
+    final all = await loadAll();
+    final gone = all.where((e) => ids.contains(e.id)).toList();
     all.removeWhere((e) => ids.contains(e.id));
     await saveAll(all);
+    for (final g in gone) {
+      for (final p in g.photos) {
+        try {
+          await File(p).delete();
+        } catch (_) {}
+      }
+    }
   }
 
   static int _seq = 0;
@@ -213,8 +307,41 @@ class AppSettings {
   int activeCustomLayer = -1;
   String currentSeason = defaultSeason();
   bool mapCurrentSeasonOnly = false;
-  int themeMode = 0; // 0 системная, 1 светлая, 2 тёмная
+  int themeMode = 0; // 0 системная, 1 светлая «Поле», 2 тёмная «Стекло», 3 «Солнце»
   bool largeUi = false;
+  // интерфейс карты
+  bool floatingCard = true;
+  bool showAreaLabels = true;
+  bool showLegend = false;
+  bool haptics = true;
+  bool miniMap = false;
+  bool snapping = true;
+  double snapPx = 18;
+  // компас
+  bool compassEnabled = true;
+  double compassOffset = 0; // поправка/склонение, град.
+  // GPS
+  bool gpsBeep = true;
+  bool autoPause = true;
+  double gpsOffset = 0; // смещение трека, м
+  int gpsOffsetSide = 1; // 1 вправо, -1 влево
+  bool batterySaver = false;
+  int gpsSource = 0; // 0 телефон, 1 Bluetooth, 2 TCP (Wi-Fi)
+  String btAddress = '';
+  String btName = '';
+  String tcpHost = '192.168.4.1';
+  int tcpPort = 2947;
+  // агроуказатель и трекинг
+  bool agroGuide = false;
+  double implementWidth = 12;
+  String trackerVehicle = 'Трактор 1';
+  // кадастр
+  bool cadastreSearch = true;
+  bool cadastreCompare = true;
+  // защита
+  bool lockEnabled = false;
+  bool biometric = false;
+  bool encryptData = false;
 
   /// Сигнал для перерисовки темы приложения.
   static final appearance = ValueNotifier<int>(0);
@@ -243,6 +370,33 @@ class AppSettings {
         'mapCurrentSeasonOnly': mapCurrentSeasonOnly,
         'themeMode': themeMode,
         'largeUi': largeUi,
+        'floatingCard': floatingCard,
+        'showAreaLabels': showAreaLabels,
+        'showLegend': showLegend,
+        'haptics': haptics,
+        'miniMap': miniMap,
+        'snapping': snapping,
+        'snapPx': snapPx,
+        'compassEnabled': compassEnabled,
+        'compassOffset': compassOffset,
+        'gpsBeep': gpsBeep,
+        'autoPause': autoPause,
+        'gpsOffset': gpsOffset,
+        'gpsOffsetSide': gpsOffsetSide,
+        'batterySaver': batterySaver,
+        'gpsSource': gpsSource,
+        'btAddress': btAddress,
+        'btName': btName,
+        'tcpHost': tcpHost,
+        'tcpPort': tcpPort,
+        'agroGuide': agroGuide,
+        'implementWidth': implementWidth,
+        'trackerVehicle': trackerVehicle,
+        'cadastreSearch': cadastreSearch,
+        'cadastreCompare': cadastreCompare,
+        'lockEnabled': lockEnabled,
+        'biometric': biometric,
+        'encryptData': encryptData,
       };
 
   void applyJson(Map<String, dynamic> j) {
@@ -279,6 +433,34 @@ class AppSettings {
     mapCurrentSeasonOnly = v('mapCurrentSeasonOnly', mapCurrentSeasonOnly);
     themeMode = v('themeMode', themeMode);
     largeUi = v('largeUi', largeUi);
+    floatingCard = v('floatingCard', floatingCard);
+    showAreaLabels = v('showAreaLabels', showAreaLabels);
+    showLegend = v('showLegend', showLegend);
+    haptics = v('haptics', haptics);
+    miniMap = v('miniMap', miniMap);
+    snapping = v('snapping', snapping);
+    snapPx = v('snapPx', snapPx);
+    compassEnabled = v('compassEnabled', compassEnabled);
+    compassOffset = v('compassOffset', compassOffset);
+    gpsBeep = v('gpsBeep', gpsBeep);
+    autoPause = v('autoPause', autoPause);
+    gpsOffset = v('gpsOffset', gpsOffset);
+    gpsOffsetSide = v('gpsOffsetSide', gpsOffsetSide);
+    batterySaver = v('batterySaver', batterySaver);
+    gpsSource = v('gpsSource', gpsSource);
+    btAddress = v('btAddress', btAddress);
+    btName = v('btName', btName);
+    tcpHost = v('tcpHost', tcpHost);
+    tcpPort = v('tcpPort', tcpPort);
+    agroGuide = v('agroGuide', agroGuide);
+    implementWidth = v('implementWidth', implementWidth);
+    trackerVehicle = v('trackerVehicle', trackerVehicle);
+    cadastreSearch = v('cadastreSearch', cadastreSearch);
+    cadastreCompare = v('cadastreCompare', cadastreCompare);
+    lockEnabled = v('lockEnabled', lockEnabled);
+    biometric = v('biometric', biometric);
+    encryptData = v('encryptData', encryptData);
+    FieldStore.encrypt = encryptData;
   }
 
   static Future<AppSettings> load() async {

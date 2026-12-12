@@ -3,12 +3,16 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
+import '../app_bus.dart';
+import '../data/crops.dart';
 import '../data/export.dart';
 import '../data/storage.dart';
 import '../data/units.dart';
 import '../geo/coords.dart';
 import '../geo/measure.dart';
+import '../geo/geom_ops.dart';
 import '../geo/split.dart';
+import '../ui/widgets.dart';
 import 'elevation_screen.dart';
 import 'navigate_screen.dart';
 
@@ -80,6 +84,7 @@ class _RecordEditorState extends State<RecordEditor> {
     _apply();
     r.updated = DateTime.now();
     await FieldStore.upsert(r);
+    AppBus.changed();
     if (mounted) Navigator.pop(context, r);
   }
 
@@ -88,7 +93,7 @@ class _RecordEditorState extends State<RecordEditor> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Удалить «${r.name}»?'),
-        content: const Text('Можно вместо удаления переместить в архив.'),
+        content: const Text('Запись попадёт в корзину и будет храниться 30 дней.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Удалить')),
@@ -97,6 +102,7 @@ class _RecordEditorState extends State<RecordEditor> {
     );
     if (ok != true) return;
     await FieldStore.remove(r.id);
+    AppBus.changed();
     if (mounted) Navigator.pop(context, r);
   }
 
@@ -173,9 +179,78 @@ class _RecordEditorState extends State<RecordEditor> {
         ),
     ];
     await FieldStore.addAll(recs);
+    AppBus.changed();
     final total = recs.fold<double>(0, (a, e) => a + Measure.area(e.points));
     _toast('Создано ${recs.length} загонок в группе «$group», '
         'сумма ${fmtArea(total, widget.settings.areaUnit)}');
+  }
+
+  Future<void> _headland() async {
+    final c = TextEditingController(text: (widget.settings.implementWidth * 2).toStringAsFixed(0));
+    final w = await showDialog<double>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Поворотная полоса'),
+        content: TextField(
+          controller: c,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(
+              labelText: 'Ширина полосы по краю поля', suffixText: 'м', helperText: 'Обычно 2–3 ширины агрегата'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, double.tryParse(c.text.replaceAll(',', '.'))),
+              child: const Text('Рассчитать')),
+        ],
+      ),
+    );
+    if (w == null || w <= 0) return;
+    List<Shape> work, band;
+    try {
+      (work, band) = headland(Shape(r.points, r.holes), w);
+    } catch (e) {
+      _toast('Ошибка расчёта: $e');
+      return;
+    }
+    if (!mounted) return;
+    final s = widget.settings;
+    final save = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Поворотная полоса'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          InfoRow('Всё поле', fmtArea(r.area, s.areaUnit)),
+          InfoRow('Рабочая часть', fmtArea(sumArea(work), s.areaUnit)),
+          InfoRow('Поворотная полоса ${w.toStringAsFixed(1)} м', fmtArea(sumArea(band), s.areaUnit)),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Закрыть')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Сохранить как замеры')),
+        ],
+      ),
+    );
+    if (save != true) return;
+    _apply();
+    final now = DateTime.now();
+    FieldRecord mk(Shape sh, String suffix, int color) => FieldRecord(
+          id: FieldStore.newId(),
+          name: '${r.name} — $suffix',
+          type: MeasureType.area,
+          points: sh.outer,
+          holes: sh.holes,
+          created: now,
+          group: r.group,
+          season: r.season,
+          crop: r.crop,
+          color: color,
+        );
+    await FieldStore.addAll([
+      for (final x in work) mk(x, 'рабочая часть', 0xFF4CAF50),
+      for (final x in band) mk(x, 'поворотная полоса', 0xFFFF9800),
+    ]);
+    AppBus.changed();
+    _toast('Сохранено в группу «${r.group.isEmpty ? 'без группы' : r.group}»');
   }
 
   void _toast(String m) {
@@ -254,8 +329,23 @@ class _RecordEditorState extends State<RecordEditor> {
           if (r.type == MeasureType.area)
             OutlinedButton.icon(
               icon: const Icon(Icons.view_week),
-              label: const Text('Разбить на загонки'),
+              label: const Text('Загонки'),
               onPressed: _split,
+            ),
+          if (r.type == MeasureType.area)
+            OutlinedButton.icon(
+              icon: const Icon(Icons.border_outer),
+              label: const Text('Поворотная полоса'),
+              onPressed: _headland,
+            ),
+          if (r.type == MeasureType.area && !widget.isNew)
+            OutlinedButton.icon(
+              icon: const Icon(Icons.content_cut),
+              label: const Text('Разрезать линией'),
+              onPressed: () {
+                Navigator.popUntil(context, (r) => r.isFirst);
+                AppBus.showOnMap(FieldAction([widget.record], kind: MapActionKind.cut));
+              },
             ),
         ]),
         const SizedBox(height: 16),
@@ -277,6 +367,41 @@ class _RecordEditorState extends State<RecordEditor> {
               labelText: 'Сезон (например 2026 или «Весна 2026»)', border: OutlineInputBorder()),
         ),
         _chips(_seasons, _season),
+        if (r.type == MeasureType.area) ...[
+          const SizedBox(height: 12),
+          DropdownButtonFormField<String>(
+            // ignore: deprecated_member_use
+            value: r.crop.isEmpty ? '' : (cropByName(r.crop)?.name ?? '__custom'),
+            isExpanded: true,
+            decoration: const InputDecoration(labelText: 'Культура', prefixIcon: Icon(Icons.grass)),
+            items: [
+              const DropdownMenuItem(value: '', child: Text('— не указана —')),
+              for (final c in crops)
+                DropdownMenuItem(
+                  value: c.name,
+                  child: Row(children: [
+                    Container(width: 14, height: 14, color: Color(c.color)),
+                    const SizedBox(width: 8),
+                    Text(c.name),
+                  ]),
+                ),
+              if (r.crop.isNotEmpty && cropByName(r.crop) == null)
+                DropdownMenuItem(value: '__custom', child: Text(r.crop)),
+            ],
+            onChanged: (v) => setState(() {
+              if (v == null || v == '__custom') return;
+              r.crop = v;
+              final c = cropByName(v);
+              if (c != null) r.color = c.color;
+            }),
+          ),
+          if (r.holes.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text('Вырезов: ${r.holes.length}, их площадь ${fmtArea(r.holesArea, s.areaUnit)}; '
+                  'брутто ${fmtArea(r.grossArea, s.areaUnit)}'),
+            ),
+        ],
         SwitchListTile(
           contentPadding: EdgeInsets.zero,
           title: const Text('В архиве'),
@@ -305,6 +430,56 @@ class _RecordEditorState extends State<RecordEditor> {
                   ))
               .toList(),
         ),
+        if (r.type != MeasureType.poi) ...[
+          const SizedBox(height: 12),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text('Оформление линии и заливки'),
+            children: [
+              Row(children: [
+                const SizedBox(width: 110, child: Text('Толщина')),
+                Expanded(
+                  child: Slider(
+                    value: r.strokeWidth,
+                    min: 1,
+                    max: 8,
+                    divisions: 14,
+                    label: r.strokeWidth.toStringAsFixed(1),
+                    onChanged: (v) => setState(() => r.strokeWidth = v),
+                  ),
+                ),
+              ]),
+              if (r.type == MeasureType.area)
+                Row(children: [
+                  const SizedBox(width: 110, child: Text('Заливка')),
+                  Expanded(
+                    child: Slider(
+                      value: r.fillOpacity,
+                      min: 0,
+                      max: .8,
+                      divisions: 16,
+                      label: '${(r.fillOpacity * 100).round()} %',
+                      onChanged: (v) => setState(() => r.fillOpacity = v),
+                    ),
+                  ),
+                ]),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Пунктирная линия'),
+                value: r.dashed,
+                onChanged: (v) => setState(() => r.dashed = v),
+              ),
+              if (r.type == MeasureType.area)
+                DropdownButtonFormField<int>(
+                  // ignore: deprecated_member_use
+                  value: r.hatch,
+                  decoration: const InputDecoration(labelText: 'Штриховка'),
+                  items: hatchNames.entries.map((e) => DropdownMenuItem(value: e.key, child: Text(e.value))).toList(),
+                  onChanged: (v) => setState(() => r.hatch = v ?? 0),
+                ),
+            ],
+          ),
+        ],
         const SizedBox(height: 12),
         TextField(
           controller: _note,

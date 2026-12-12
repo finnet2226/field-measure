@@ -2,8 +2,9 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
+
+import '../gps/position.dart';
 
 /// Результат усреднения: точка и оценка точности (м).
 class AveragedFix {
@@ -32,8 +33,8 @@ class GpsAverageDialog extends StatefulWidget {
 }
 
 class _GpsAverageDialogState extends State<GpsAverageDialog> {
-  final _samples = <Position>[];
-  StreamSubscription<Position>? _sub;
+  final _samples = <GpsFix>[];
+  StreamSubscription<GpsFix>? _sub;
   Timer? _timer;
   final _start = DateTime.now();
   double? _lastAcc;
@@ -41,9 +42,7 @@ class _GpsAverageDialogState extends State<GpsAverageDialog> {
   @override
   void initState() {
     super.initState();
-    _sub = Geolocator.getPositionStream(
-      locationSettings: const LocationSettings(accuracy: LocationAccuracy.best, distanceFilter: 0),
-    ).listen((p) {
+    _sub = PositionService.instance.stream().listen((p) {
       setState(() {
         _lastAcc = p.accuracy;
         if (p.accuracy <= widget.maxAccuracy * 1.5) _samples.add(p);
@@ -67,8 +66,8 @@ class _GpsAverageDialogState extends State<GpsAverageDialog> {
       final acc = math.max(p.accuracy, 0.5);
       final k = 1 / (acc * acc);
       w += k;
-      la += p.latitude * k;
-      lo += p.longitude * k;
+      la += p.lat * k;
+      lo += p.lon * k;
     }
     return AveragedFix(LatLng(la / w, lo / w), math.sqrt(1 / w), _samples.length);
   }

@@ -1,0 +1,405 @@
+import 'dart:async';
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+
+import '../data/storage.dart';
+import '../data/units.dart';
+import '../geo/geom_ops.dart';
+import '../geo/split.dart';
+import '../gps/position.dart';
+import '../map/layers.dart';
+import '../ui/theme.dart';
+import '../ui/widgets.dart';
+
+/// «Агроуказатель»: параллельное вождение по линиям AB и учёт обработанной площади.
+class AgroGuideScreen extends StatefulWidget {
+  final AppSettings settings;
+  const AgroGuideScreen({super.key, required this.settings});
+
+  @override
+  State<AgroGuideScreen> createState() => _AgroGuideScreenState();
+}
+
+class _AgroGuideScreenState extends State<AgroGuideScreen> {
+  final _mc = MapController();
+  late final ActiveLayers _layers = activeLayers(widget.settings);
+  StreamSubscription<GpsFix>? _sub;
+  GpsFix? _fix;
+  LatLng? _a, _b;
+  double _shift = 0; // ручной сдвиг линии, м
+  bool _recording = false;
+  final List<LatLng> _track = [];
+  final List<Shape> _chunks = []; // обработанные участки
+  int _chunkStart = 0;
+  double _uniqueArea = 0;
+  bool _follow = true;
+  String? _error;
+
+  double get _w => widget.settings.implementWidth;
+
+  @override
+  void initState() {
+    super.initState();
+    _start();
+  }
+
+  Future<void> _start() async {
+    final err = await PositionService.instance.ensurePermission();
+    if (err != null) {
+      setState(() => _error = err);
+      return;
+    }
+    _sub = PositionService.instance.stream(background: true).listen(_onFix, onError: (e) {
+      setState(() => _error = '$e');
+    });
+  }
+
+  @override
+  void dispose() {
+    _sub?.cancel();
+    super.dispose();
+  }
+
+  void _onFix(GpsFix f) {
+    final p = LatLng(f.lat, f.lon);
+    setState(() {
+      _fix = f;
+      _error = null;
+      if (_recording && f.accuracy < 15 && (_track.isEmpty || const Distance()(_track.last, p) >= 1.5)) {
+        _track.add(p);
+        if (_track.length - _chunkStart >= 25) _closeChunk();
+      }
+    });
+    if (_follow) {
+      try {
+        _mc.move(p, _mc.camera.zoom < 15 ? 17 : _mc.camera.zoom);
+      } catch (_) {}
+    }
+  }
+
+  void _closeChunk() {
+    if (_track.length - _chunkStart < 2) return;
+    final part = _track.sublist(math.max(0, _chunkStart - 1));
+    try {
+      _chunks.addAll(coverage(part, _w));
+    } catch (_) {}
+    _chunkStart = _track.length;
+  }
+
+  Future<void> _recalcUnique() async {
+    _closeChunk();
+    if (_chunks.isEmpty) return;
+    try {
+      final u = unionShapes(_chunks);
+      setState(() => _uniqueArea = u?.area ?? sumArea(_chunks));
+    } catch (_) {
+      setState(() => _uniqueArea = sumArea(_chunks));
+    }
+  }
+
+  /// Смещение от ближайшей линии (м, + вправо), номер прохода.
+  (double, int)? _guidance() {
+    final a = _a, b = _b, f = _fix;
+    if (a == null || b == null || f == null) return null;
+    final pr = LocalProj(a);
+    final pa = pr.fwd(a), pb = pr.fwd(b), pp = pr.fwd(LatLng(f.lat, f.lon));
+    final dx = pb.x - pa.x, dy = pb.y - pa.y;
+    final len = math.sqrt(dx * dx + dy * dy);
+    if (len < 1) return null;
+    // нормаль вправо от направления A→B
+    final nx = dy / len, ny = -dx / len;
+    final d = (pp.x - pa.x) * nx + (pp.y - pa.y) * ny - _shift;
+    final k = (d / _w).round();
+    return (d - k * _w, k);
+  }
+
+  List<Polyline> _lines() {
+    final a = _a, b = _b;
+    if (a == null || b == null) return [];
+    final pr = LocalProj(a);
+    final pa = pr.fwd(a), pb = pr.fwd(b);
+    final dx = pb.x - pa.x, dy = pb.y - pa.y;
+    final len = math.sqrt(dx * dx + dy * dy);
+    if (len < 1) return [];
+    final ux = dx / len, uy = dy / len, nx = uy, ny = -ux;
+    final g = _guidance();
+    final center = g?.$2 ?? 0;
+    final out = <Polyline>[];
+    for (var k = center - 6; k <= center + 6; k++) {
+      final off = k * _w + _shift;
+      final p1 = math.Point(pa.x + nx * off - ux * 3000, pa.y + ny * off - uy * 3000);
+      final p2 = math.Point(pa.x + nx * off + ux * 3000, pa.y + ny * off + uy * 3000);
+      out.add(Polyline(
+        points: [pr.inv(p1), pr.inv(p2)],
+        color: k == center ? Brand.goldLight : Colors.white.withValues(alpha: .55),
+        strokeWidth: k == center ? 3.5 : 1.5,
+      ));
+    }
+    return out;
+  }
+
+  void _setPoint(bool isA) {
+    final f = _fix;
+    if (f == null) {
+      toast(context, 'Нет сигнала GPS');
+      return;
+    }
+    HapticFeedback.mediumImpact();
+    setState(() {
+      if (isA) {
+        _a = LatLng(f.lat, f.lon);
+      } else {
+        _b = LatLng(f.lat, f.lon);
+      }
+      _shift = 0;
+    });
+  }
+
+  Future<void> _editWidth() async {
+    final c = TextEditingController(text: _w.toStringAsFixed(1));
+    final v = await showDialog<double>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Ширина захвата агрегата'),
+        content: TextField(
+          controller: c,
+          autofocus: true,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          decoration: const InputDecoration(suffixText: 'м'),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, double.tryParse(c.text.replaceAll(',', '.'))),
+              child: const Text('OK')),
+        ],
+      ),
+    );
+    if (v != null && v > 0.5) {
+      setState(() => widget.settings.implementWidth = v);
+      await widget.settings.save();
+    }
+  }
+
+  Future<void> _saveCoverage() async {
+    _closeChunk();
+    if (_chunks.isEmpty) {
+      toast(context, 'Обработанной площади пока нет');
+      return;
+    }
+    Shape? u;
+    try {
+      u = unionShapes(_chunks);
+    } catch (_) {}
+    final shapes = u != null ? [u] : _chunks;
+    final now = DateTime.now();
+    final recs = [
+      for (var i = 0; i < shapes.length; i++)
+        FieldRecord(
+          id: FieldStore.newId(),
+          name: 'Обработано ${now.day}.${now.month} ${shapes.length > 1 ? '#${i + 1}' : ''}'.trim(),
+          type: MeasureType.area,
+          points: shapes[i].outer,
+          holes: shapes[i].holes,
+          created: now,
+          season: widget.settings.currentSeason,
+          group: 'Обработка',
+          color: 0xFF03A9F4,
+          note: 'Агроуказатель, ширина ${_w.toStringAsFixed(1)} м',
+        ),
+    ];
+    await FieldStore.addAll(recs);
+    if (mounted) toast(context, 'Сохранено в «Мои замеры», группа «Обработка»');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.settings;
+    final g = _guidance();
+    final f = _fix;
+    final off = g?.$1;
+    final absOff = off?.abs() ?? 0;
+    final barColor = off == null
+        ? Colors.grey
+        : absOff < 0.3
+            ? Colors.green.shade600
+            : absOff < 1
+                ? Colors.amber.shade700
+                : Colors.red.shade600;
+    final covered = sumArea(_chunks);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Агроуказатель'), actions: [
+        IconButton(
+          tooltip: 'Ширина агрегата',
+          onPressed: _editWidth,
+          icon: const Icon(Icons.straighten),
+        ),
+      ]),
+      body: Column(children: [
+        // световая полоса
+        Container(
+          color: barColor,
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
+          child: Row(children: [
+            Icon(off != null && off > 0.3 ? Icons.arrow_back : Icons.circle_outlined, color: Colors.white, size: 34),
+            Expanded(
+              child: Column(children: [
+                Text(
+                  off == null
+                      ? (_a == null ? 'Поставьте точку A' : (_b == null ? 'Проедьте и поставьте точку B' : 'Ожидание GPS'))
+                      : '${off > 0 ? 'ВЛЕВО' : (off < 0 ? 'ВПРАВО' : 'ПРЯМО')} ${(absOff * 100).toStringAsFixed(0)} см',
+                  style: const TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.bold),
+                ),
+                if (g != null)
+                  Text('Проход ${g.$2 >= 0 ? '+' : ''}${g.$2} · ширина ${_w.toStringAsFixed(1)} м',
+                      style: const TextStyle(color: Colors.white, fontSize: 14)),
+              ]),
+            ),
+            Icon(off != null && off < -0.3 ? Icons.arrow_forward : Icons.circle_outlined, color: Colors.white, size: 34),
+          ]),
+        ),
+        if (_error != null)
+          Container(width: double.infinity, color: Colors.red.shade100, padding: const EdgeInsets.all(8), child: Text(_error!)),
+        Expanded(
+          child: Stack(children: [
+            FlutterMap(
+              mapController: _mc,
+              options: MapOptions(
+                initialCenter: f != null ? LatLng(f.lat, f.lon) : const LatLng(50, 62),
+                initialZoom: f != null ? 17 : 4,
+                maxZoom: 21,
+                onPositionChanged: (_, gesture) {
+                  if (gesture && _follow) setState(() => _follow = false);
+                },
+              ),
+              children: [
+                for (final l in _layers.base) l.layer,
+                PolygonLayer(polygons: [
+                  for (final c in _chunks)
+                    Polygon(
+                      points: c.outer,
+                      holePointsList: c.holes,
+                      color: Colors.lightBlueAccent.withValues(alpha: .35),
+                      borderColor: Colors.lightBlueAccent.withValues(alpha: .6),
+                      borderStrokeWidth: 1,
+                    ),
+                ]),
+                PolylineLayer(polylines: [
+                  ..._lines(),
+                  if (_track.length - _chunkStart >= 1 && _track.length >= 2)
+                    Polyline(
+                        points: _track.sublist(math.max(0, _chunkStart - 1)),
+                        color: Colors.lightBlueAccent,
+                        strokeWidth: 3),
+                ]),
+                MarkerLayer(markers: [
+                  if (_a != null) Marker(point: _a!, child: const _Pin('A')),
+                  if (_b != null) Marker(point: _b!, child: const _Pin('B')),
+                  if (f != null)
+                    Marker(
+                      point: LatLng(f.lat, f.lon),
+                      width: 30,
+                      height: 30,
+                      child: Transform.rotate(
+                        angle: (f.heading < 0 ? 0 : f.heading) * math.pi / 180,
+                        child: const Icon(Icons.navigation, color: Colors.orangeAccent, size: 30),
+                      ),
+                    ),
+                ]),
+              ],
+            ),
+            Positioned(
+              right: 10,
+              top: 10,
+              child: FloatingActionButton.small(
+                heroTag: 'follow',
+                onPressed: () => setState(() => _follow = true),
+                backgroundColor: _follow ? Colors.orange : null,
+                child: const Icon(Icons.gps_fixed),
+              ),
+            ),
+            Positioned(
+              left: 10,
+              top: 10,
+              child: Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text(f == null ? 'GPS: нет' : 'GPS: ±${f.accuracy.toStringAsFixed(f.accuracy < 1 ? 2 : 1)} м · ${f.qualityName}',
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                    if (f != null) Text('${(f.speed * 3.6).toStringAsFixed(1)} км/ч', style: const TextStyle(fontSize: 12)),
+                    Text('Обработано: ${fmtArea(covered, s.areaUnit)}', style: const TextStyle(fontSize: 12)),
+                    if (_uniqueArea > 0)
+                      Text('Без перекрытий: ${fmtArea(_uniqueArea, s.areaUnit)}', style: const TextStyle(fontSize: 12)),
+                  ]),
+                ),
+              ),
+            ),
+          ]),
+        ),
+        SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.all(8),
+            child: Wrap(alignment: WrapAlignment.center, spacing: 8, runSpacing: 8, children: [
+              OutlinedButton(onPressed: () => _setPoint(true), child: const Text('Точка A')),
+              OutlinedButton(onPressed: _a == null ? null : () => _setPoint(false), child: const Text('Точка B')),
+              IconButton.outlined(
+                tooltip: 'Сдвинуть линию влево на 10 см',
+                onPressed: _b == null ? null : () => setState(() => _shift -= 0.1),
+                icon: const Icon(Icons.keyboard_double_arrow_left),
+              ),
+              IconButton.outlined(
+                tooltip: 'Сдвинуть линию вправо на 10 см',
+                onPressed: _b == null ? null : () => setState(() => _shift += 0.1),
+                icon: const Icon(Icons.keyboard_double_arrow_right),
+              ),
+              FilledButton.icon(
+                style: _recording ? FilledButton.styleFrom(backgroundColor: Colors.red.shade700, foregroundColor: Colors.white) : null,
+                onPressed: () {
+                  setState(() {
+                    if (_recording) _closeChunk();
+                    _recording = !_recording;
+                    _chunkStart = _track.length;
+                  });
+                  if (!_recording) _recalcUnique();
+                },
+                icon: Icon(_recording ? Icons.pause : Icons.brush),
+                label: Text(_recording ? 'Пауза' : 'Учёт площади'),
+              ),
+              OutlinedButton.icon(onPressed: _saveCoverage, icon: const Icon(Icons.save), label: const Text('Сохранить')),
+              TextButton(
+                onPressed: () => setState(() {
+                  _a = _b = null;
+                  _track.clear();
+                  _chunks.clear();
+                  _chunkStart = 0;
+                  _uniqueArea = 0;
+                  _recording = false;
+                }),
+                child: const Text('Сброс'),
+              ),
+            ]),
+          ),
+        ),
+      ]),
+    );
+  }
+}
+
+class _Pin extends StatelessWidget {
+  final String t;
+  const _Pin(this.t);
+
+  @override
+  Widget build(BuildContext context) => Container(
+        decoration: BoxDecoration(color: Brand.gold, shape: BoxShape.circle, border: Border.all(color: Colors.black)),
+        alignment: Alignment.center,
+        child: Text(t, style: const TextStyle(fontWeight: FontWeight.bold)),
+      );
+}

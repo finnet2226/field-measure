@@ -7,19 +7,34 @@ import 'package:latlong2/latlong.dart';
 
 import '../cadastre/cadastre.dart';
 import '../data/storage.dart';
+import 'extra_tiles.dart';
 import 'tiles.dart';
 
 const _ua = 'kz.fieldmeasure.app';
 
-const baseMapNames = ['Схема', 'Спутник', 'Гибрид', 'Рельеф'];
+const baseMapNames = [
+  'Схема OSM',
+  'Спутник Esri',
+  'Гибрид Esri',
+  'Рельеф',
+  'Яндекс схема',
+  'Яндекс спутник',
+  'Яндекс гибрид',
+  '2ГИС',
+  'Google спутник',
+  'Google гибрид',
+  'Bing спутник',
+];
 
-LayerSpec _xyz(String title, String key, String url, int maxNative, {bool bulk = true}) {
-  final prov = DiskTileProvider(key);
+LayerSpec _xyz(String title, String key, String url, int maxNative,
+    {bool bulk = true, List<String> sub = const [], DiskTileProvider? provider}) {
+  final prov = provider ?? DiskTileProvider(key);
   return LayerSpec(
     title,
     TileLayer(
       key: ValueKey(key),
       urlTemplate: url,
+      subdomains: sub,
       maxNativeZoom: maxNative,
       userAgentPackageName: _ua,
       tileProvider: prov,
@@ -30,22 +45,39 @@ LayerSpec _xyz(String title, String key, String url, int maxNative, {bool bulk =
   );
 }
 
-/// Подложка (+ подписи для гибрида).
+/// Подложка (+ подписи для гибридов).
 List<LayerSpec> baseSpecs(int baseMap) {
-  LayerSpec sat() => _xyz('Спутник Esri', 'sat',
+  LayerSpec esriSat() => _xyz('Спутник Esri', 'sat',
       'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', 19);
+  LayerSpec yandex(String l, String title) =>
+      _xyz(title, 'yandex_$l', 'yandex://$l/{z}/{x}/{y}', l == 'sat' ? 19 : 20,
+          bulk: false, provider: YandexTileProvider(l));
   switch (baseMap) {
     case 1:
-      return [sat()];
+      return [esriSat()];
     case 2:
       return [
-        sat(),
+        esriSat(),
         _xyz('Подписи', 'labels',
             'https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}',
             19),
       ];
     case 3:
-      return [_xyz('Рельеф OpenTopoMap', 'topo', 'https://tile.opentopomap.org/{z}/{x}/{y}.png', 17)];
+      return [_xyz('Рельеф OpenTopoMap', 'topo', 'https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', 17, sub: ['a', 'b', 'c'])];
+    case 4:
+      return [yandex('map', 'Яндекс схема')];
+    case 5:
+      return [yandex('sat', 'Яндекс спутник')];
+    case 6:
+      return [yandex('sat', 'Яндекс спутник'), yandex('skl', 'Яндекс подписи')];
+    case 7:
+      return [_xyz('2ГИС', 'dgis', 'https://tile{s}.maps.2gis.com/tiles?x={x}&y={y}&z={z}&v=1', 18, sub: ['0', '1', '2', '3'])];
+    case 8:
+      return [_xyz('Google спутник', 'gsat', 'https://mt{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', 20, sub: ['0', '1', '2', '3'])];
+    case 9:
+      return [_xyz('Google гибрид', 'ghyb', 'https://mt{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', 20, sub: ['0', '1', '2', '3'])];
+    case 10:
+      return [_xyz('Bing спутник', 'bing_sat', 'bing://{z}/{x}/{y}', 19, provider: BingTileProvider())];
     default:
       // Политика OSM запрещает массовое скачивание тайлов — только кэш просмотренного.
       return [_xyz('Схема OSM', 'osm', 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', 19, bulk: false)];
