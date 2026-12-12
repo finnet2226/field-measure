@@ -70,7 +70,7 @@ class _FortFieldsScreenState extends State<FortFieldsScreen> {
         setState(() => _status = '${v.name}: расчёт по полям…');
         final works = await _computeAsync(t.points, _fields, w);
         if (!mounted) return;
-        setState(() => _res.add(_VehicleWork(v, w, works, pts)));
+        setState(() => _res.add(_VehicleWork(v, w, works, t.points)));
       } catch (e) {
         if (mounted) setState(() => _res.add(_VehicleWork(v, w, [], [])));
         if (mounted) toast(context, '${v.name}: $e');
