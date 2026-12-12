@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
-import 'package:file_picker/file_picker.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
@@ -320,12 +320,9 @@ List<FieldRecord> parseGeoJson(String src) {
 
 /// Выбор файла KML / KMZ / GeoJSON и разбор. Возвращает null, если отменено.
 Future<List<FieldRecord>?> pickAndImport() async {
-  final r = await FilePicker.platform.pickFiles(type: FileType.any, withData: true);
-  if (r == null || r.files.isEmpty) return null;
-  final f = r.files.first;
-  List<int>? bytes = f.bytes;
-  if (bytes == null && f.path != null) bytes = await File(f.path!).readAsBytes();
-  if (bytes == null) throw Exception('Не удалось прочитать файл');
+  final XFile? f = await openFile();
+  if (f == null) return null;
+  final List<int> bytes = await f.readAsBytes();
   final name = f.name.toLowerCase();
   if (name.endsWith('.kmz')) {
     final arch = ZipDecoder().decodeBytes(bytes);

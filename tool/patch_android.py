@@ -1,10 +1,14 @@
-"""Дописывает разрешения и имя приложения в AndroidManifest после `flutter create`."""
+"""Донастройка Android-проекта после `flutter create`:
+1) разрешения и имя приложения в AndroidManifest;
+2) принудительный compileSdk 36 для всех плагинов (старые плагины собраны под 34)."""
 import pathlib
 import re
 
+COMPILE_SDK = 36
+
+# ---------- AndroidManifest ----------
 p = pathlib.Path("android/app/src/main/AndroidManifest.xml")
 s = p.read_text(encoding="utf-8")
-
 perms = [
     "android.permission.INTERNET",
     "android.permission.ACCESS_FINE_LOCATION",
@@ -20,4 +24,42 @@ block = "".join(
 s = re.sub(r"(<manifest[^>]*>\n?)", lambda m: m.group(1) + block, s, count=1)
 s = re.sub(r'android:label="[^"]*"', 'android:label="Замер полей"', s, count=1)
 p.write_text(s, encoding="utf-8")
-print(s)
+print("AndroidManifest: OK")
+
+# ---------- compileSdk для плагинов ----------
+kts = pathlib.Path("android/build.gradle.kts")
+groovy = pathlib.Path("android/build.gradle")
+marker = "// field_measure: force compileSdk"
+
+if kts.exists():
+    g = kts.read_text(encoding="utf-8")
+    if marker not in g:
+        g = f"""{marker}
+subprojects {{
+    afterEvaluate {{
+        val ext = extensions.findByName("android")
+        ext?.javaClass?.methods
+            ?.firstOrNull {{ it.name == "setCompileSdk" && it.parameterCount == 1 }}
+            ?.invoke(ext, {COMPILE_SDK})
+    }}
+}}
+
+""" + g
+        kts.write_text(g, encoding="utf-8")
+    print("build.gradle.kts: OK")
+elif groovy.exists():
+    g = groovy.read_text(encoding="utf-8")
+    if marker not in g:
+        g = f"""{marker}
+subprojects {{
+    afterEvaluate {{ proj ->
+        def ext = proj.extensions.findByName("android")
+        if (ext != null) {{ ext.compileSdkVersion({COMPILE_SDK}) }}
+    }}
+}}
+
+""" + g
+        groovy.write_text(g, encoding="utf-8")
+    print("build.gradle: OK")
+else:
+    print("WARNING: android/build.gradle(.kts) не найден")

@@ -17,7 +17,7 @@ dependencies:
   share_plus: ^10.1.4
   shared_preferences: ^2.3.2
   image_picker: ^1.1.2
-  file_picker: ^8.1.2
+  file_selector: ^1.0.3
   archive: ^3.6.1
   sensors_plus: ^6.1.1
 

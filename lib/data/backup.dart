@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
-import 'package:file_picker/file_picker.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
@@ -63,12 +63,9 @@ class RestoreResult {
 
 /// Восстановление. replace=true — заменить все замеры, иначе объединить (по id).
 Future<RestoreResult?> restoreBackup(AppSettings settings, {required bool replace, required bool withSettings}) async {
-  final r = await FilePicker.platform.pickFiles(type: FileType.any, withData: true);
-  if (r == null || r.files.isEmpty) return null;
-  final pf = r.files.first;
-  List<int>? bytes = pf.bytes;
-  if (bytes == null && pf.path != null) bytes = await File(pf.path!).readAsBytes();
-  if (bytes == null) throw Exception('Не удалось прочитать файл');
+  final XFile? pf = await openFile();
+  if (pf == null) return null;
+  final List<int> bytes = await pf.readAsBytes();
   final arch = ZipDecoder().decodeBytes(bytes);
   ArchiveFile? find(String name) {
     for (final f in arch.files) {

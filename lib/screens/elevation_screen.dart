@@ -158,7 +158,11 @@ class _ElevationScreenState extends State<ElevationScreen> {
     for (var i = 1; i < s.length; i++) {
       final dh = s[i].h - s[i - 1].h;
       final dd = s[i].d - s[i - 1].d;
-      if (dh > 0) up += dh; else down -= dh;
+      if (dh > 0) {
+        up += dh;
+      } else {
+        down -= dh;
+      }
       if (dd > 1) {
         final sl = (dh / dd).abs() * 100;
         maxSlope = math.max(maxSlope, sl);
