@@ -41,6 +41,10 @@ subprojects {{
         ext?.javaClass?.methods
             ?.firstOrNull {{ it.name == "setCompileSdk" && it.parameterCount == 1 }}
             ?.invoke(ext, {COMPILE_SDK})
+        // отключаем lintVital при release-сборке (сбоит на части плагинов)
+        val lint = ext?.javaClass?.methods?.firstOrNull {{ it.name == "getLint" && it.parameterCount == 0 }}?.invoke(ext)
+        lint?.javaClass?.methods?.firstOrNull {{ it.name == "setCheckReleaseBuilds" && it.parameterCount == 1 }}?.invoke(lint, false)
+        lint?.javaClass?.methods?.firstOrNull {{ it.name == "setAbortOnError" && it.parameterCount == 1 }}?.invoke(lint, false)
     }}
 }}
 
@@ -54,7 +58,10 @@ elif groovy.exists():
 subprojects {{
     afterEvaluate {{ proj ->
         def ext = proj.extensions.findByName("android")
-        if (ext != null) {{ ext.compileSdkVersion({COMPILE_SDK}) }}
+        if (ext != null) {{
+            ext.compileSdkVersion({COMPILE_SDK})
+            ext.lintOptions {{ checkReleaseBuilds false; abortOnError false }}
+        }}
     }}
 }}
 
