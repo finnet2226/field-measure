@@ -201,6 +201,7 @@ class _FieldsScreenState extends State<FieldsScreen> {
                   season: v,
                   color: c.color,
                   holes: c.holes,
+                  parts: c.parts,
                   lineage: c.lineage,
                 ))
             .toList();
@@ -224,29 +225,11 @@ class _FieldsScreenState extends State<FieldsScreen> {
           _toast('Выберите минимум два поля (площади)');
           return;
         }
-        Shape? u;
-        try {
-          u = unionShapes(areas.map((e) => Shape(e.points, e.holes)).toList());
-        } catch (e) {
-          _toast('Ошибка: $e');
-          return;
-        }
-        if (u == null) {
-          _toast('Поля не соприкасаются — объединить в один контур нельзя');
-          return;
-        }
-        final first = areas.first;
-        final merged = first.copy()
-          ..points = u.outer
-          ..holes = u.holes
-          ..updated = DateTime.now();
-        final j = merged.toJson()
-          ..['id'] = FieldStore.newId()
-          ..['name'] = '${first.name} (объединено)'
-          ..['lineage'] = null;
-        await FieldStore.addAll([FieldRecord.fromJson(j)]);
+        final merged = await _mergeDialog(areas);
+        if (merged == null) return;
+        await FieldStore.addAll([merged]);
         await FieldStore.removeAll(areas.map((e) => e.id).toSet());
-        _toast('Объединено ${areas.length} поля: ${fmtArea(u.area, s.areaUnit)}. Исходные — в корзине.');
+        _toast('Объединено ${areas.length} поля: ${fmtArea(merged.area, s.areaUnit)}. Исходные — в корзине.');
       case 'delete':
         final ok = await showDialog<bool>(
           context: context,
@@ -265,6 +248,97 @@ class _FieldsScreenState extends State<FieldsScreen> {
     }
     _sel.clear();
     AppBus.changed();
+  }
+
+  /// Объединение: один контур, если поля касаются; иначе выбор способа.
+  Future<FieldRecord?> _mergeDialog(List<FieldRecord> areas) async {
+    final shapes = [for (final r in areas) for (final p in r.allParts) Shape(p.outer, p.holes)];
+    Shape? single;
+    List<Shape> parts = [], gaps = [];
+    Shape? hull;
+    try {
+      single = unionShapes(shapes);
+      if (single == null) {
+        parts = unionAll(shapes)..sort((a, b) => b.area.compareTo(a.area));
+        gaps = unionWithGaps(shapes, 2.0);
+        hull = convexHullShape(shapes);
+      }
+    } catch (e) {
+      _toast('Ошибка: $e');
+      return null;
+    }
+    if (!mounted) return null;
+    final sumOrig = areas.fold<double>(0, (a, e) => a + e.area);
+    String choice;
+    if (single != null) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('Объединить ${areas.length} поля в одно?'),
+          content: Text('Общий контур: ${fmtArea(single!.area, s.areaUnit)}'
+              '${(sumOrig - single!.area).abs() > 1 ? '\nСумма исходных: ${fmtArea(sumOrig, s.areaUnit)} (наложения учтены один раз)' : ''}'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Объединить')),
+          ],
+        ),
+      );
+      if (ok != true) return null;
+      choice = 'single';
+    } else {
+      final c = await showDialog<String>(
+        context: context,
+        builder: (ctx) => SimpleDialog(
+          title: const Text('Поля не соприкасаются'),
+          children: [
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, 'parts'),
+              child: ListTile(
+                leading: const Icon(Icons.dashboard),
+                title: Text('Одно поле из ${parts.length} частей'),
+                subtitle: Text('Площадь ${fmtArea(sumArea(parts), s.areaUnit)} — только сами участки'),
+              ),
+            ),
+            if (gaps.length == 1)
+              SimpleDialogOption(
+                onPressed: () => Navigator.pop(ctx, 'gaps'),
+                child: ListTile(
+                  leading: const Icon(Icons.join_full),
+                  title: const Text('Заполнить щели до 2 м'),
+                  subtitle: Text('Один контур, ${fmtArea(gaps.first.area, s.areaUnit)}'),
+                ),
+              ),
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(ctx, 'hull'),
+              child: ListTile(
+                leading: const Icon(Icons.pentagon_outlined),
+                title: const Text('Общий контур вокруг всех полей'),
+                subtitle: Text('${fmtArea(hull!.area, s.areaUnit)} — вместе с землёй между ними'),
+              ),
+            ),
+          ],
+        ),
+      );
+      if (c == null) return null;
+      choice = c;
+    }
+    final List<Shape> res = switch (choice) {
+      'single' => [single!],
+      'gaps' => gaps,
+      'hull' => [hull!],
+      _ => parts,
+    };
+    final first = areas.first;
+    final j = first.copy().toJson()
+      ..['id'] = FieldStore.newId()
+      ..['name'] = '${first.name} (объединено)'
+      ..['lineage'] = null
+      ..['updated'] = DateTime.now().toIso8601String();
+    final r = FieldRecord.fromJson(j)
+      ..points = res.first.outer
+      ..holes = res.first.holes
+      ..parts = [for (final x in res.skip(1)) FieldPart(x.outer, x.holes)];
+    return r;
   }
 
   Future<void> _renameGroup(String g) async {

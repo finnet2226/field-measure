@@ -104,3 +104,51 @@ for src in pathlib.Path("tool/android_res").rglob("*"):
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)
 print("Ресурсы: OK")
+
+# ---------- подпись своим ключом (если сборка положила android/key.properties) ----------
+app_kts = pathlib.Path("android/app/build.gradle.kts")
+app_groovy = pathlib.Path("android/app/build.gradle")
+if pathlib.Path("android/key.properties").exists():
+    if app_kts.exists():
+        g = app_kts.read_text(encoding="utf-8")
+        if "field_measure_signing" not in g:
+            block = """    // field_measure_signing
+    signingConfigs {
+        create("release") {
+            val kp = java.util.Properties()
+            kp.load(java.io.FileInputStream(rootProject.file("key.properties")))
+            storeFile = file(kp.getProperty("storeFile"))
+            storePassword = kp.getProperty("storePassword")
+            keyAlias = kp.getProperty("keyAlias")
+            keyPassword = kp.getProperty("keyPassword")
+        }
+    }
+
+    buildTypes {"""
+            g = g.replace("    buildTypes {", block, 1)
+            g = re.sub(r'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)',
+                       'signingConfig = signingConfigs.getByName("release")', g)
+            app_kts.write_text(g, encoding="utf-8")
+        print("Подпись: свой ключ (kts)")
+    elif app_groovy.exists():
+        g = app_groovy.read_text(encoding="utf-8")
+        if "field_measure_signing" not in g:
+            block = """    // field_measure_signing
+    signingConfigs {
+        release {
+            def kp = new Properties()
+            kp.load(new FileInputStream(rootProject.file("key.properties")))
+            storeFile file(kp["storeFile"])
+            storePassword kp["storePassword"]
+            keyAlias kp["keyAlias"]
+            keyPassword kp["keyPassword"]
+        }
+    }
+
+    buildTypes {"""
+            g = g.replace("    buildTypes {", block, 1)
+            g = g.replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release")
+            app_groovy.write_text(g, encoding="utf-8")
+        print("Подпись: свой ключ (groovy)")
+else:
+    print("Подпись: отладочный ключ (секрет KEYSTORE_BASE64 не задан)")

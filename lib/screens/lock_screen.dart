@@ -174,6 +174,8 @@ class _LockScreenState extends State<LockScreen> {
                 } : null,
                 child: const Text('Войти', style: TextStyle(color: Brand.goldLight, fontSize: 18)),
               ),
+              const SizedBox(height: 8),
+              const Text('Разработано К(Ф)Х Осёнов', style: TextStyle(color: Color(0xB3D3ECD2), fontSize: 12)),
             ]),
           ),
         ),

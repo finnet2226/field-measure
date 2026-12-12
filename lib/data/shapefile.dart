@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../geo/utm.dart';
 import 'storage.dart';
@@ -107,17 +108,27 @@ _Shp _shp(List<FieldRecord> recs, int shapeType) {
   final contents = <Uint8List>[];
   var xmin = double.infinity, ymin = double.infinity, xmax = -double.infinity, ymax = -double.infinity;
   for (final r in recs) {
-    var pts = r.points.map((p) => [p.longitude, p.latitude]).toList();
-    if (shapeType == 5) {
-      // внешний контур — по часовой стрелке, замкнутый
-      var s = 0.0;
+    // кольца записи: для полигонов — внешние по часовой, вырезы против часовой; все замкнуты
+    List<List<double>> ring(List<LatLng> l, {required bool clockwise}) {
+      var pts = l.map((p) => [p.longitude, p.latitude]).toList();
+      var sa = 0.0;
       for (var i = 0; i < pts.length; i++) {
         final a = pts[i], b = pts[(i + 1) % pts.length];
-        s += a[0] * b[1] - b[0] * a[1];
+        sa += a[0] * b[1] - b[0] * a[1];
       }
-      if (s > 0) pts = pts.reversed.toList();
-      pts = [...pts, pts.first];
+      if ((sa > 0) == clockwise) pts = pts.reversed.toList();
+      return [...pts, pts.first];
     }
+
+    final List<List<List<double>>> rings = shapeType == 5
+        ? [
+            for (final part in r.allParts) ...[
+              ring(part.outer, clockwise: true),
+              for (final h in part.holes) ring(h, clockwise: false),
+            ]
+          ]
+        : [r.points.map((p) => [p.longitude, p.latitude]).toList()];
+    final pts = rings.expand((e) => e).toList();
     for (final p in pts) {
       xmin = math.min(xmin, p[0]);
       xmax = math.max(xmax, p[0]);
@@ -131,7 +142,8 @@ _Shp _shp(List<FieldRecord> recs, int shapeType) {
       c.setFloat64(12, pts.first[1], Endian.little);
       contents.add(c.buffer.asUint8List());
     } else {
-      final c = ByteData(44 + 4 + 16 * pts.length);
+      final nParts = rings.length;
+      final c = ByteData(44 + 4 * nParts + 16 * pts.length);
       c.setInt32(0, shapeType, Endian.little);
       var bx0 = double.infinity, by0 = double.infinity, bx1 = -double.infinity, by1 = -double.infinity;
       for (final p in pts) {
@@ -144,10 +156,14 @@ _Shp _shp(List<FieldRecord> recs, int shapeType) {
       c.setFloat64(12, by0, Endian.little);
       c.setFloat64(20, bx1, Endian.little);
       c.setFloat64(28, by1, Endian.little);
-      c.setInt32(36, 1, Endian.little); // частей
+      c.setInt32(36, nParts, Endian.little);
       c.setInt32(40, pts.length, Endian.little);
-      c.setInt32(44, 0, Endian.little); // индекс начала части
-      var o = 48;
+      var start = 0;
+      for (var k = 0; k < nParts; k++) {
+        c.setInt32(44 + 4 * k, start, Endian.little);
+        start += rings[k].length;
+      }
+      var o = 44 + 4 * nParts;
       for (final p in pts) {
         c.setFloat64(o, p[0], Endian.little);
         c.setFloat64(o + 8, p[1], Endian.little);
@@ -274,6 +290,28 @@ String _layerName(String g) {
     if (r.points.isEmpty) continue;
     final layer = _layerName(r.group);
     final xy = r.points.map((p) => Utm.fromLatLon(p.latitude, p.longitude, zone: zone)).toList();
+    // дополнительные части и вырезы — отдельными замкнутыми полилиниями
+    if (r.type == MeasureType.area) {
+      for (final ringPts in [...r.holes, for (final part in r.parts) ...[part.outer, ...part.holes]]) {
+        g(0, 'POLYLINE');
+        g(8, layer);
+        g(66, 1);
+        g(10, '0.0');
+        g(20, '0.0');
+        g(30, '0.0');
+        g(70, 1);
+        for (final p in ringPts) {
+          final u = Utm.fromLatLon(p.latitude, p.longitude, zone: zone);
+          g(0, 'VERTEX');
+          g(8, layer);
+          g(10, f(u.easting));
+          g(20, f(u.northing));
+          g(30, '0.0');
+        }
+        g(0, 'SEQEND');
+        g(8, layer);
+      }
+    }
     final color = 1 + (r.color.abs() % 7);
     if (r.type == MeasureType.poi) {
       g(0, 'POINT');

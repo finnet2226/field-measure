@@ -19,6 +19,7 @@ import '../geo/geom_ops.dart';
 import '../geo/measure.dart';
 import '../geo/poly.dart';
 import '../geo/split.dart';
+import '../geo/track_tools.dart';
 import '../gps/position.dart';
 import '../map/layers.dart';
 import '../map/tiles.dart';
@@ -68,6 +69,8 @@ class _MapScreenState extends State<MapScreen> {
   FieldRecord? _editing;
   int? _selected;
   int? _dragIndex;
+  (int, int)? _selHole; // выбранная точка выреза: (вырез, точка)
+  (int, int)? _dragHole;
   FieldRecord? _picked; // выделенное поле (всплывающая карточка)
   bool _cardOpen = false;
 
@@ -179,8 +182,12 @@ class _MapScreenState extends State<MapScreen> {
         _mode = Mode.view;
       }
     });
-    final allPts = a.records.expand((e) => e.points).toList();
+    final allPts = a.records.expand((e) => [...e.points, ...e.parts.expand((x) => x.outer)]).toList();
     if (allPts.isEmpty) return;
+    if (a.kind == MapActionKind.edit && r.multiPart) {
+      WidgetsBinding.instance.addPostFrameCallback(
+          (_) => toast(context, 'Поле из ${r.parts.length + 1} частей: правится основная часть, остальные сохранятся'));
+    }
     try {
       if (allPts.length == 1) {
         _mc.move(allPts.first, 17);
@@ -485,8 +492,11 @@ class _MapScreenState extends State<MapScreen> {
           }
           return;
         }
-        if (_selected != null) {
-          setState(() => _selected = null);
+        if (_selected != null || _selHole != null) {
+          setState(() {
+            _selected = null;
+            _selHole = null;
+          });
           return;
         }
         if (_s.smartMarker) return;
@@ -524,7 +534,7 @@ class _MapScreenState extends State<MapScreen> {
   void _pick(LatLng p) {
     FieldRecord? hit;
     for (final f in _visibleSaved.reversed) {
-      if (f.type == MeasureType.area && pointInField(p, f.points, f.holes)) {
+      if (f.type == MeasureType.area && f.allParts.any((x) => pointInField(p, x.outer, x.holes))) {
         hit = f;
         break;
       }
@@ -989,7 +999,8 @@ class _MapScreenState extends State<MapScreen> {
     final k = _hatchKind(f);
     if (k < 2) return const [];
     final key = '${f.id}_${f.updated.millisecondsSinceEpoch}_$k';
-    return _hatchCache.putIfAbsent(key, () => hatchLines(f.points, f.holes, k));
+    return _hatchCache.putIfAbsent(
+        key, () => [for (final p in f.allParts) ...hatchLines(p.outer, p.holes, k)]);
   }
 
   List<Marker> _editMarkers() {
@@ -1037,7 +1048,7 @@ class _MapScreenState extends State<MapScreen> {
       }
     }
 
-    if (_pts.length <= 300 && !_holeMode) {
+    if (_pts.length <= 500 && !_holeMode) {
       for (var i = 0; i < _pts.length; i++) {
         final sel = _selected == i;
         out.add(Marker(
@@ -1052,7 +1063,11 @@ class _MapScreenState extends State<MapScreen> {
                 _save();
                 return;
               }
-              setState(() => _selected = sel ? null : i);
+              setState(() {
+                _selected = sel ? null : i;
+                _selHole = null;
+                _cardOpen = true;
+              });
             },
             onLongPress: () => setState(() => _selected = i),
             onPanStart: (_) => setState(() {
@@ -1091,7 +1106,165 @@ class _MapScreenState extends State<MapScreen> {
         ));
       }
     }
+    // точки вырезов: перетаскивание, вставка, выбор
+    if (!_holeMode && _holes.isNotEmpty) {
+      for (var h = 0; h < _holes.length; h++) {
+        final ring = _holes[h];
+        for (var v = 0; v < ring.length; v++) {
+          final p1 = ring[v], p2 = ring[(v + 1) % ring.length];
+          final mid = LatLng((p1.latitude + p2.latitude) / 2, (p1.longitude + p2.longitude) / 2);
+          out.add(Marker(
+            point: mid,
+            width: 22,
+            height: 22,
+            child: GestureDetector(
+              onTap: () => setState(() {
+                _push();
+                _holes[h].insert(v + 1, mid);
+                _selHole = (h, v + 1);
+                _selected = null;
+              }),
+              child: Container(
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: .55),
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.cyanAccent),
+                ),
+                child: const Text('+', style: TextStyle(color: Colors.cyanAccent, fontSize: 12, fontWeight: FontWeight.bold)),
+              ),
+            ),
+          ));
+          final sel = _selHole == (h, v);
+          out.add(Marker(
+            point: p1,
+            width: 34,
+            height: 34,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => setState(() {
+                _selHole = sel ? null : (h, v);
+                _selected = null;
+                _cardOpen = true;
+              }),
+              onPanStart: (_) => setState(() {
+                _push();
+                _dragHole = (h, v);
+                _selHole = (h, v);
+                _selected = null;
+              }),
+              onPanUpdate: (d) {
+                final ll = _globalToLatLng(d.globalPosition);
+                final dh = _dragHole;
+                if (ll != null && dh != null) setState(() => _holes[dh.$1][dh.$2] = ll);
+              },
+              onPanEnd: (_) => setState(() => _dragHole = null),
+              onPanCancel: () => setState(() => _dragHole = null),
+              child: Center(
+                child: Container(
+                  width: sel ? 20 : 13,
+                  height: sel ? 20 : 13,
+                  decoration: BoxDecoration(
+                    color: sel ? Colors.orange : Colors.cyanAccent,
+                    shape: BoxShape.circle,
+                    border: Border.all(color: Colors.black87, width: 2),
+                  ),
+                ),
+              ),
+            ),
+          ));
+        }
+      }
+    }
     return out;
+  }
+
+  void _removeHolePoint() {
+    final sh = _selHole;
+    if (sh == null || sh.$1 >= _holes.length) return;
+    setState(() {
+      _push();
+      if (_holes[sh.$1].length <= 3) {
+        _holes.removeAt(sh.$1);
+      } else {
+        _holes[sh.$1].removeAt(sh.$2);
+      }
+      _selHole = null;
+    });
+  }
+
+  void _removeHole() {
+    final sh = _selHole;
+    if (sh == null || sh.$1 >= _holes.length) return;
+    setState(() {
+      _push();
+      _holes.removeAt(sh.$1);
+      _selHole = null;
+    });
+  }
+
+  /// Обработка GPS-трека: выбросы, сглаживание, упрощение.
+  void _trackTools() {
+    final closed = _kind == MeasureType.area;
+    var tol = 1.0;
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, set) {
+          final preview = simplify(_pts, tol, closed: closed);
+          String areaOf(List<LatLng> l) =>
+              closed ? fmtArea(Measure.area(l), _s.areaUnit) : fmtLength(Measure.length(l, closed: false), _s.lengthUnit);
+          void apply(List<LatLng> res, String what) {
+            final before = _pts.length;
+            setState(() {
+              _push();
+              _pts
+                ..clear()
+                ..addAll(res);
+              _selected = null;
+            });
+            Navigator.pop(ctx);
+            toast(context, '$what: точек $before → ${res.length}, ${closed ? 'площадь' : 'длина'} ${areaOf(res)}');
+          }
+
+          return SafeArea(
+            child: ListView(shrinkWrap: true, padding: const EdgeInsets.fromLTRB(16, 0, 16, 16), children: [
+              Text('Обработка трека', style: Theme.of(ctx).textTheme.titleLarge),
+              Text('Сейчас: ${_pts.length} точек, ${areaOf(_pts)}. Любое действие можно отменить кнопкой «Отменить».',
+                  style: const TextStyle(fontSize: 13)),
+              const SizedBox(height: 10),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.flash_off),
+                title: const Text('Удалить выбросы'),
+                subtitle: const Text('Точки, где GPS «прыгнул» в сторону и вернулся'),
+                onTap: () => apply(removeSpikes(_pts, closed: closed), 'Выбросы удалены'),
+              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.gesture),
+                title: const Text('Сгладить'),
+                subtitle: const Text('Убрать мелкое дрожание линии'),
+                onTap: () => apply(smooth(_pts, closed: closed), 'Сглажено'),
+              ),
+              const Divider(),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.timeline),
+                title: Text('Упростить с допуском ${tol.toStringAsFixed(1)} м'),
+                subtitle: Text('Останется ${preview.length} точек, ${areaOf(preview)}'),
+              ),
+              Slider(value: tol, min: 0.2, max: 10, divisions: 49, onChanged: (v) => set(() => tol = v)),
+              FilledButton.icon(
+                onPressed: () => apply(preview, 'Упрощено'),
+                icon: const Icon(Icons.check),
+                label: const Text('Упростить'),
+              ),
+            ]),
+          );
+        },
+      ),
+    );
   }
 
   Widget _dot(Color c, double s) => Container(
@@ -1210,6 +1383,7 @@ class _MapScreenState extends State<MapScreen> {
         : fmtLength(len, _s.lengthUnit);
     final sub = [
       if (isArea && _holes.isNotEmpty) 'брутто ${fmtArea(gross, _s.areaUnit)}, вырезы ${_holes.length}',
+      if (_editing?.multiPart == true) 'ещё частей: ${_editing!.parts.length}',
       '${isArea ? 'периметр' : 'длина'} ${fmtLength(len, _s.lengthUnit)}',
       'точек ${_pts.length}',
     ].join(' · ');
@@ -1239,6 +1413,11 @@ class _MapScreenState extends State<MapScreen> {
         child: !_cardOpen
             ? const SizedBox(width: double.infinity)
             : Wrap(spacing: 2, children: [
+                if (_selHole != null) ...[
+                  btn(Icons.remove_circle_outline, 'Удалить точку выреза', _removeHolePoint),
+                  btn(Icons.layers_clear, 'Удалить этот вырез', _removeHole),
+                ],
+                if (_pts.length >= 5 && !_recording) btn(Icons.auto_fix_high, 'Обработать трек', _trackTools),
                 if (_selected != null) ...[
                   btn(Icons.remove_circle_outline, 'Удалить точку', _removeSelected),
                   if (_s.smartMarker) btn(Icons.center_focus_strong, 'В прицел', _moveSelectedToCenter),
@@ -1458,6 +1637,16 @@ class _MapScreenState extends State<MapScreen> {
           labelStyle: const TextStyle(
               color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12, shadows: [Shadow(blurRadius: 4)]),
         ),
+      for (final f in vis.where((f) => f.type == MeasureType.area && f.multiPart))
+        for (final part in f.parts)
+          Polygon(
+            points: part.outer,
+            holePointsList: part.holes.isEmpty ? null : part.holes,
+            color: Color(f.color).withValues(alpha: f.fillOpacity),
+            borderColor: picked?.id == f.id ? a.gold : Color(f.color),
+            borderStrokeWidth: picked?.id == f.id ? f.strokeWidth + 3 : f.strokeWidth,
+            pattern: f.dashed ? StrokePattern.dashed(segments: const [12, 8]) : StrokePattern.solid(),
+          ),
       if (isArea && _pts.length >= 3 && _cutFor == null)
         Polygon(
           points: _pts,
@@ -1466,6 +1655,16 @@ class _MapScreenState extends State<MapScreen> {
           borderColor: Colors.yellowAccent,
           borderStrokeWidth: 3,
         ),
+      if (_editing != null)
+        for (final part in _editing!.parts)
+          Polygon(
+            points: part.outer,
+            holePointsList: part.holes.isEmpty ? null : part.holes,
+            color: Colors.yellow.withValues(alpha: .12),
+            borderColor: Colors.yellowAccent,
+            borderStrokeWidth: 2,
+            pattern: StrokePattern.dashed(segments: const [8, 6]),
+          ),
       if (_holeDraft.length >= 3)
         Polygon(points: _holeDraft, color: Colors.cyan.withValues(alpha: .3), borderColor: Colors.cyanAccent, borderStrokeWidth: 2),
     ];
@@ -1528,7 +1727,9 @@ class _MapScreenState extends State<MapScreen> {
               }
             },
             interactionOptions: InteractionOptions(
-              flags: _dragIndex != null ? InteractiveFlag.none : InteractiveFlag.all & ~InteractiveFlag.rotate,
+              flags: (_dragIndex != null || _dragHole != null)
+                  ? InteractiveFlag.none
+                  : InteractiveFlag.all & ~InteractiveFlag.rotate,
             ),
           ),
           children: [

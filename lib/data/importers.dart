@@ -206,12 +206,10 @@ List<FieldRecord> parseShapefileSet(Map<String, Uint8List> files) {
       // по часовой — внешний контур, против — вырез
       List<LatLng>? outer;
       var holes = <List<LatLng>>[];
+      final partsAcc = <FieldPart>[];
       void flush() {
-        if (outer != null && outer!.length >= 3) {
-          out.add(FieldRecord(
-              id: '${FieldStore.newId()}_${out.length}', name: name, type: MeasureType.area, points: outer!,
-              holes: holes, created: now, group: group, season: season, note: note));
-        }
+        final o = outer;
+        if (o != null && o.length >= 3) partsAcc.add(FieldPart(o, holes));
       }
 
       for (var r in ll) {
@@ -226,6 +224,12 @@ List<FieldRecord> parseShapefileSet(Map<String, Uint8List> files) {
         }
       }
       flush();
+      if (partsAcc.isNotEmpty) {
+        out.add(FieldRecord(
+            id: '${FieldStore.newId()}_${out.length}', name: name, type: MeasureType.area,
+            points: partsAcc.first.outer, holes: partsAcc.first.holes, parts: partsAcc.skip(1).toList(),
+            created: now, group: group, season: season, note: note));
+      }
     }
   }
   return out;

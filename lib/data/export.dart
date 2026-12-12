@@ -85,9 +85,15 @@ String toKml(List<FieldRecord> fields) {
             '</ExtendedData>');
       switch (f.type) {
         case MeasureType.area:
-          b.writeln('<Polygon><outerBoundaryIs><LinearRing><coordinates>'
-              '${_coords([...f.points, f.points.first])}'
-              '</coordinates></LinearRing></outerBoundaryIs></Polygon>');
+          String poly(FieldPart p) => '<Polygon><outerBoundaryIs><LinearRing><coordinates>'
+              '${_coords([...p.outer, p.outer.first])}</coordinates></LinearRing></outerBoundaryIs>'
+              '${p.holes.map((h) => '<innerBoundaryIs><LinearRing><coordinates>${_coords([...h, h.first])}</coordinates></LinearRing></innerBoundaryIs>').join()}'
+              '</Polygon>';
+          if (f.multiPart) {
+            b.writeln('<MultiGeometry>${f.allParts.map(poly).join()}</MultiGeometry>');
+          } else {
+            b.writeln(poly(FieldPart(f.points, f.holes)));
+          }
         case MeasureType.distance:
           b.writeln('<LineString><coordinates>${_coords(f.points)}</coordinates></LineString>');
         case MeasureType.poi:
@@ -105,13 +111,14 @@ String toGeoJson(List<FieldRecord> fields) => const JsonEncoder.withIndent(' ').
       'type': 'FeatureCollection',
       'features': fields.map((f) {
         final ring = f.points.map((p) => [p.longitude, p.latitude]).toList();
+        List<List<List<double>>> rings(FieldPart p) => [
+              for (final r in [p.outer, ...p.holes])
+                [...r.map((x) => [x.longitude, x.latitude]), [r.first.longitude, r.first.latitude]]
+            ];
         final geom = switch (f.type) {
-          MeasureType.area => {
-              'type': 'Polygon',
-              'coordinates': [
-                [...ring, ring.first]
-              ]
-            },
+          MeasureType.area => f.multiPart
+              ? {'type': 'MultiPolygon', 'coordinates': f.allParts.map(rings).toList()}
+              : {'type': 'Polygon', 'coordinates': rings(FieldPart(f.points, f.holes))},
           MeasureType.distance => {'type': 'LineString', 'coordinates': ring},
           MeasureType.poi => {'type': 'Point', 'coordinates': ring.first},
         };
@@ -136,8 +143,9 @@ String toCsv(List<FieldRecord> fields) {
   final b = StringBuffer('﻿name;type;group;point;lat;lon;area_m2;length_m\n');
   String q(String s) => '"${s.replaceAll('"', '""')}"';
   for (final f in fields) {
-    for (var i = 0; i < f.points.length; i++) {
-      final p = f.points[i];
+    final pts = [...f.points, ...f.parts.expand((x) => x.outer)];
+    for (var i = 0; i < pts.length; i++) {
+      final p = pts[i];
       b.writeln('${q(f.name)};${f.type.name};${q(f.group)};${i + 1};'
           '${p.latitude.toStringAsFixed(8)};${p.longitude.toStringAsFixed(8)};'
           '${f.area.toStringAsFixed(1)};${f.perimeter.toStringAsFixed(1)}');
@@ -156,12 +164,18 @@ String toGpx(List<FieldRecord> fields) {
         '<desc>${_esc(f.note)}</desc></wpt>');
   }
   for (final f in fields.where((f) => f.type != MeasureType.poi)) {
-    final pts = f.type == MeasureType.area ? [...f.points, f.points.first] : f.points;
-    b.writeln('<trk><name>${_esc(f.name)}</name><trkseg>');
-    for (final p in pts) {
-      b.writeln('<trkpt lat="${p.latitude}" lon="${p.longitude}"/>');
+    final rings = f.type == MeasureType.area
+        ? f.allParts.map((p) => [...p.outer, p.outer.first]).toList()
+        : [f.points];
+    b.writeln('<trk><name>${_esc(f.name)}</name>');
+    for (final pts in rings) {
+      b.writeln('<trkseg>');
+      for (final p in pts) {
+        b.writeln('<trkpt lat="${p.latitude}" lon="${p.longitude}"/>');
+      }
+      b.writeln('</trkseg>');
     }
-    b.writeln('</trkseg></trk>');
+    b.writeln('</trk>');
   }
   b.writeln('</gpx>');
   return b.toString();
@@ -241,9 +255,22 @@ List<FieldRecord> parseKml(String kml) {
     final desc = (tag(s, 'description') ?? '').replaceAll(RegExp(r'<!\[CDATA\[|\]\]>'), '').trim();
     MeasureType type;
     String? coords;
+    final kmlParts = <FieldPart>[];
+    final kmlHoles = <List<LatLng>>[];
     if (RegExp('<Polygon', caseSensitive: false).hasMatch(s)) {
       type = MeasureType.area;
-      coords = tag(tag(s, 'outerBoundaryIs') ?? s, 'coordinates');
+      final polys = RegExp(r'<Polygon[\s\S]*?</Polygon>', caseSensitive: false).allMatches(s).map((m) => m.group(0)!).toList();
+      coords = tag(tag(polys.first, 'outerBoundaryIs') ?? polys.first, 'coordinates');
+      List<List<LatLng>> innersOf(String poly) => RegExp(r'<innerBoundaryIs[\s\S]*?</innerBoundaryIs>', caseSensitive: false)
+          .allMatches(poly)
+          .map((m) => _open(_parseKmlCoords(tag(m.group(0)!, 'coordinates') ?? '')))
+          .where((h) => h.length >= 3)
+          .toList();
+      kmlHoles.addAll(innersOf(polys.first));
+      for (final poly in polys.skip(1)) {
+        final o = _open(_parseKmlCoords(tag(tag(poly, 'outerBoundaryIs') ?? poly, 'coordinates') ?? ''));
+        if (o.length >= 3) kmlParts.add(FieldPart(o, innersOf(poly)));
+      }
     } else if (RegExp('<LineString', caseSensitive: false).hasMatch(s)) {
       type = MeasureType.distance;
       coords = tag(tag(s, 'LineString') ?? s, 'coordinates');
@@ -263,6 +290,8 @@ List<FieldRecord> parseKml(String kml) {
       name: name,
       type: type,
       points: type == MeasureType.poi ? [pts.first] : pts,
+      holes: kmlHoles,
+      parts: kmlParts,
       note: desc,
       group: 'Импорт',
       created: now,
@@ -270,6 +299,8 @@ List<FieldRecord> parseKml(String kml) {
   }
   return res;
 }
+
+List<LatLng> _open(List<LatLng> r) => (r.length > 3 && r.first == r.last) ? r.sublist(0, r.length - 1) : r;
 
 List<FieldRecord> parseGeoJson(String src) {
   final data = jsonDecode(src);
@@ -286,13 +317,24 @@ List<FieldRecord> parseGeoJson(String src) {
     LatLng ll(dynamic c) => LatLng((c[1] as num).toDouble(), (c[0] as num).toDouble());
     MeasureType type;
     List<LatLng> pts;
+    var extraParts = <FieldPart>[];
+    var holesOut = <List<LatLng>>[];
     switch (g['type']) {
       case 'Polygon':
         type = MeasureType.area;
-        pts = ((g['coordinates'] as List).first as List).map(ll).toList();
+        final rings = (g['coordinates'] as List).cast<List>();
+        pts = rings.first.map(ll).toList();
+        holesOut = [for (final h in rings.skip(1)) _open(h.map(ll).toList())];
       case 'MultiPolygon':
         type = MeasureType.area;
-        pts = (((g['coordinates'] as List).first as List).first as List).map(ll).toList();
+        final polys = (g['coordinates'] as List).cast<List>();
+        pts = (polys.first.first as List).map(ll).toList();
+        extraParts = [
+          for (final poly in polys.skip(1))
+            FieldPart(_open((poly.first as List).map(ll).toList()),
+                [for (final h in poly.skip(1)) _open((h as List).map(ll).toList())])
+        ];
+        holesOut = [for (final h in polys.first.skip(1)) _open((h as List).map(ll).toList())];
       case 'LineString':
         type = MeasureType.distance;
         pts = (g['coordinates'] as List).map(ll).toList();
@@ -310,6 +352,8 @@ List<FieldRecord> parseGeoJson(String src) {
       name: (props['name'] ?? 'Импорт ${res.length + 1}').toString(),
       type: type,
       points: pts,
+      holes: holesOut,
+      parts: extraParts,
       note: (props['note'] ?? props['description'] ?? '').toString(),
       group: (props['group'] ?? 'Импорт').toString(),
       created: now,

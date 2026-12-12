@@ -57,7 +57,9 @@ class SettingsScreen extends StatelessWidget {
             child: Column(children: [
               ClipRRect(borderRadius: BorderRadius.circular(16), child: Image.asset('assets/logo_round.png', width: 72)),
               const SizedBox(height: 6),
-              const Text('Замер полей · версия 4.0', style: TextStyle(fontWeight: FontWeight.w600)),
+              const Text('Замер полей · версия 4.1', style: TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 2),
+              Text('Разработано К(Ф)Х Осёнов', style: TextStyle(color: Agro.of(context).muted)),
             ]),
           ),
         ]),

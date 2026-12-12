@@ -29,6 +29,25 @@ const measureColors = <int>[
 
 String defaultSeason() => '${DateTime.now().year}';
 
+/// Дополнительная часть поля (для полей из нескольких несоприкасающихся участков).
+class FieldPart {
+  List<LatLng> outer;
+  List<List<LatLng>> holes;
+  FieldPart(this.outer, [List<List<LatLng>>? holes]) : holes = holes ?? [];
+
+  double get area =>
+      (Measure.area(outer) - holes.fold<double>(0, (a, h) => a + Measure.area(h))).clamp(0, double.infinity).toDouble();
+
+  static List<List<double>> _enc(List<LatLng> l) => l.map((p) => [p.latitude, p.longitude]).toList();
+  static List<LatLng> _dec(dynamic l) =>
+      (l as List).map((p) => LatLng((p[0] as num).toDouble(), (p[1] as num).toDouble())).toList();
+
+  Map<String, dynamic> toJson() => {'outer': _enc(outer), 'holes': holes.map(_enc).toList()};
+
+  factory FieldPart.fromJson(Map<String, dynamic> j) =>
+      FieldPart(_dec(j['outer']), ((j['holes'] ?? []) as List).map(_dec).toList());
+}
+
 class FieldRecord {
   final String id;
   String name;
@@ -50,6 +69,7 @@ class FieldRecord {
   double fillOpacity;
   int hatch; // 0 по культуре, 1 нет, 2..6 — вид штриховки
   DateTime? deletedAt; // в корзине
+  List<FieldPart> parts; // дополнительные части (объединённые поля)
 
   FieldRecord({
     required this.id,
@@ -72,23 +92,34 @@ class FieldRecord {
     this.fillOpacity = 0.2,
     this.hatch = 0,
     this.deletedAt,
-  })  : updated = updated ?? created,
+    List<FieldPart>? parts,
+  })  : parts = parts ?? [],
+        updated = updated ?? created,
         photos = photos ?? [],
         holes = holes ?? [],
         lineage = lineage ?? id;
 
   bool get deleted => deletedAt != null;
 
-  /// Площадь брутто (по внешнему контуру).
-  double get grossArea => type == MeasureType.area ? Measure.area(points) : 0;
+  /// Площадь брутто (по внешним контурам всех частей).
+  double get grossArea => type == MeasureType.area
+      ? Measure.area(points) + parts.fold<double>(0, (a, p) => a + Measure.area(p.outer))
+      : 0;
 
-  /// Площадь вырезов.
-  double get holesArea => holes.fold<double>(0, (a, h) => a + Measure.area(h));
+  /// Площадь вырезов (всех частей).
+  double get holesArea =>
+      holes.fold<double>(0, (a, h) => a + Measure.area(h)) +
+      parts.fold<double>(0, (a, p) => a + p.holes.fold<double>(0, (b, h) => b + Measure.area(h)));
 
   /// Площадь нетто (за вычетом вырезов).
   double get area => type == MeasureType.area ? (grossArea - holesArea).clamp(0, double.infinity).toDouble() : 0;
+
+  /// Все части поля: основная + дополнительные.
+  List<FieldPart> get allParts => [FieldPart(points, holes), ...parts];
+
+  bool get multiPart => parts.isNotEmpty;
   double get perimeter => switch (type) {
-        MeasureType.area => Measure.length(points),
+        MeasureType.area => Measure.length(points) + parts.fold<double>(0, (a, p) => a + Measure.length(p.outer)),
         MeasureType.distance => Measure.length(points, closed: false),
         MeasureType.poi => 0,
       };
@@ -123,6 +154,7 @@ class FieldRecord {
         'fillOpacity': fillOpacity,
         'hatch': hatch,
         'deletedAt': deletedAt?.toIso8601String(),
+        'parts': parts.map((p) => p.toJson()).toList(),
         'created': created.toIso8601String(),
         'updated': updated.toIso8601String(),
         'points': points.map((p) => [p.latitude, p.longitude]).toList(),
@@ -151,6 +183,7 @@ class FieldRecord {
         fillOpacity: ((j['fillOpacity'] ?? 0.2) as num).toDouble(),
         hatch: (j['hatch'] ?? 0) as int,
         deletedAt: j['deletedAt'] == null ? null : DateTime.parse(j['deletedAt'] as String),
+        parts: ((j['parts'] ?? []) as List).map((e) => FieldPart.fromJson((e as Map).cast<String, dynamic>())).toList(),
         created: DateTime.parse(j['created'] as String),
         updated: j['updated'] == null ? null : DateTime.parse(j['updated'] as String),
         points: (j['points'] as List)

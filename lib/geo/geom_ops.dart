@@ -89,6 +89,38 @@ Shape? unionShapes(List<Shape> list) {
   return res.first;
 }
 
+/// Объединение с заполнением щелей до [gap] м между полями. Возвращает все части.
+List<Shape> unionWithGaps(List<Shape> list, double gap) {
+  if (list.isEmpty) return [];
+  final ops = GeomOps.forShapes(list);
+  final h = math.max(gap / 2, 0.05);
+  return ops.shapes(_nn(_nn(_multi(ops, list).buffer(h)).buffer(-h)));
+}
+
+/// Общий контур (выпуклая оболочка) всех полей.
+Shape convexHullShape(List<Shape> list) {
+  final pr = LocalProj(list.first.outer.first);
+  final pts = list.expand((s) => s.outer).map(pr.fwd).toList()
+    ..sort((a, b) => a.x != b.x ? a.x.compareTo(b.x) : a.y.compareTo(b.y));
+  double cross(math.Point<double> o, math.Point<double> a, math.Point<double> b) =>
+      (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  final lower = <math.Point<double>>[], upper = <math.Point<double>>[];
+  for (final p in pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower.last, p) <= 0) {
+      lower.removeLast();
+    }
+    lower.add(p);
+  }
+  for (final p in pts.reversed) {
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper.last, p) <= 0) {
+      upper.removeLast();
+    }
+    upper.add(p);
+  }
+  final hull = [...lower.sublist(0, lower.length - 1), ...upper.sublist(0, upper.length - 1)];
+  return Shape(hull.map(pr.inv).toList());
+}
+
 /// Объединение без склейки: все получившиеся части.
 List<Shape> unionAll(List<Shape> list) {
   if (list.isEmpty) return [];
