@@ -50,7 +50,7 @@ class _OverlapsScreenState extends State<OverlapsScreen> {
         if (bi.east < bj.west || bj.east < bi.west || bi.north < bj.south || bj.north < bi.south) continue;
         n++;
         try {
-          final a = sumArea(intersect(Shape(all[i].points, all[i].holes), Shape(all[j].points, all[j].holes)));
+          final a = intersectionArea(Shape(all[i].points, all[i].holes), Shape(all[j].points, all[j].holes));
           if (a > 1) out.add(_Overlap(all[i], all[j], a));
         } catch (_) {}
         if (n % 20 == 0) await Future<void>.delayed(Duration.zero);

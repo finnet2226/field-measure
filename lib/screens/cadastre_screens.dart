@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -171,7 +173,7 @@ class CompareScreen extends StatefulWidget {
 
 class _CompareScreenState extends State<CompareScreen> {
   FieldRecord? _f;
-  List<Shape> _common = [], _outside = [], _unused = [];
+  double _common = 0;
   String? _err;
 
   @override
@@ -188,9 +190,7 @@ class _CompareScreenState extends State<CompareScreen> {
     try {
       final field = Shape(f.points, f.holes);
       final parcel = Shape(o);
-      _common = intersect(field, parcel);
-      _outside = subtract(field, parcel);
-      _unused = subtract(parcel, field);
+      _common = intersectionArea(field, parcel);
       _err = null;
     } catch (e) {
       _err = '$e';
@@ -204,7 +204,8 @@ class _CompareScreenState extends State<CompareScreen> {
     final f = _f;
     final parcelArea = Measure.area(o);
     final fieldArea = f?.area ?? 0;
-    final common = sumArea(_common), outside = sumArea(_outside), unused = sumArea(_unused);
+    final common = _common;
+    final outside = math.max(0.0, fieldArea - common), unused = math.max(0.0, parcelArea - common);
     final diff = fieldArea - parcelArea;
     final pct = parcelArea == 0 ? 0 : diff / parcelArea * 100;
     final all = [...o, ...?f?.points];
@@ -241,13 +242,7 @@ class _CompareScreenState extends State<CompareScreen> {
               children: [
                 for (final l in activeLayers(s).base) l.layer,
                 PolygonLayer(polygons: [
-                  for (final x in _unused)
-                    Polygon(points: x.outer, holePointsList: x.holes, color: Colors.orange.withValues(alpha: .45), borderStrokeWidth: 0),
-                  for (final x in _outside)
-                    Polygon(points: x.outer, holePointsList: x.holes, color: Colors.red.withValues(alpha: .5), borderStrokeWidth: 0),
-                  for (final x in _common)
-                    Polygon(points: x.outer, holePointsList: x.holes, color: Colors.green.withValues(alpha: .35), borderStrokeWidth: 0),
-                  Polygon(points: o, color: Colors.transparent, borderColor: Colors.yellow, borderStrokeWidth: 3),
+                  Polygon(points: o, color: Colors.yellow.withValues(alpha: .18), borderColor: Colors.yellow, borderStrokeWidth: 3),
                   if (f != null)
                     Polygon(points: f.points, color: Colors.transparent, borderColor: Colors.white, borderStrokeWidth: 2),
                 ]),
@@ -259,9 +254,6 @@ class _CompareScreenState extends State<CompareScreen> {
         const Wrap(spacing: 12, children: [
           _Leg(Colors.yellow, 'граница участка'),
           _Leg(Colors.white, 'моё поле'),
-          _Leg(Colors.green, 'совпадает'),
-          _Leg(Colors.red, 'поле за границей участка'),
-          _Leg(Colors.orange, 'участок не обрабатывается'),
         ]),
         const SizedBox(height: 12),
         if (_err != null) Text('Ошибка расчёта: $_err'),

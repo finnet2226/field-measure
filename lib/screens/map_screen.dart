@@ -726,7 +726,7 @@ class _MapScreenState extends State<MapScreen> {
       return;
     }
     if (parts.length < 2) {
-      toast(context, 'Линия должна пересечь поле насквозь');
+      toast(context, 'Линия должна пересечь границу поля ровно два раза — проведите её насквозь, от края до края');
       return;
     }
     final ok = await showDialog<bool>(

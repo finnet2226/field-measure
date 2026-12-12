@@ -74,27 +74,109 @@ class GeomOps {
   double areaOf(jts.Geometry g) => shapes(g).fold<double>(0, (a, s) => a + s.area);
 }
 
+/// В dart_jts операции union/difference/intersection не реализованы — работает только buffer.
+/// Поэтому объединение делается через buffer мультиполигона, а разрезание — своим алгоритмом.
+jts.Geometry _multi(GeomOps ops, List<Shape> list) =>
+    ops.gf.createMultiPolygon(list.map((s) => ops.polygon(s) as jts.Polygon).toList());
+
 /// Объединение полей. Возвращает null, если поля не соприкасаются (получилось бы несколько частей).
 Shape? unionShapes(List<Shape> list) {
   if (list.isEmpty) return null;
   final ops = GeomOps.forShapes(list);
-  var g = ops.polygon(list.first);
-  for (final s in list.skip(1)) {
-    g = _nn(g.unionGeom(ops.polygon(s)));
-  }
-  // небольшое «склеивание» почти касающихся границ (5 см)
-  final res = ops.shapes(_nn(_nn(g.buffer(0.05)).buffer(-0.05)));
+  // небольшое «склеивание» почти касающихся границ (5 см) и обратное сжатие
+  final res = ops.shapes(_nn(_nn(_multi(ops, list).buffer(0.05)).buffer(-0.05)));
   if (res.length != 1) return null;
   return res.first;
 }
 
-/// Разрезание поля линией. Возвращает части (2 и более) или пустой список.
+/// Объединение без склейки: все получившиеся части.
+List<Shape> unionAll(List<Shape> list) {
+  if (list.isEmpty) return [];
+  final ops = GeomOps.forShapes(list);
+  return ops.shapes(_nn(_multi(ops, list).buffer(0)));
+}
+
+/// Площадь пересечения двух полей (м²): A + B − (A ∪ B).
+double intersectionArea(Shape a, Shape b) {
+  final u = sumArea(unionAll([a, b]));
+  return math.max(0, a.area + b.area - u);
+}
+
+(double, double)? _segHit(math.Point<double> a1, math.Point<double> a2, math.Point<double> b1, math.Point<double> b2) {
+  final d = (a2.x - a1.x) * (b2.y - b1.y) - (a2.y - a1.y) * (b2.x - b1.x);
+  if (d.abs() < 1e-12) return null;
+  final t = ((b1.x - a1.x) * (b2.y - b1.y) - (b1.y - a1.y) * (b2.x - b1.x)) / d;
+  final u = ((b1.x - a1.x) * (a2.y - a1.y) - (b1.y - a1.y) * (a2.x - a1.x)) / d;
+  if (t < 0 || t > 1 || u < 0 || u > 1) return null;
+  return (t, u);
+}
+
+/// Разрезание поля линией: линия должна пересечь границу ровно 2 раза.
+/// Возвращает 2 части или пустой список.
 List<Shape> splitByLine(Shape field, List<LatLng> cut) {
-  if (cut.length < 2) return [];
-  final ops = GeomOps(field.outer.first);
-  final knife = _nn(ops.line(cut).buffer(0.02));
-  final parts = ops.shapes(_nn(ops.polygon(field).difference(knife)));
-  return parts.length >= 2 ? parts : [];
+  if (cut.length < 2 || field.outer.length < 3) return [];
+  final pr = LocalProj(field.outer.first);
+  final r = field.outer.map(pr.fwd).toList();
+  final c = cut.map(pr.fwd).toList();
+  final n = r.length;
+  final hits = <(double, int, double, int, math.Point<double>)>[];
+  for (var j = 0; j < c.length - 1; j++) {
+    for (var i = 0; i < n; i++) {
+      final a = r[i], b = r[(i + 1) % n];
+      final h = _segHit(a, b, c[j], c[j + 1]);
+      if (h == null) continue;
+      final (t, u) = h;
+      hits.add((j + u, i, t, j, math.Point(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)));
+    }
+  }
+  hits.sort((x, y) => x.$1.compareTo(y.$1));
+  final ded = <(double, int, double, int, math.Point<double>)>[];
+  for (final h in hits) {
+    if (ded.isNotEmpty && (ded.last.$1 - h.$1).abs() < 1e-9) continue;
+    ded.add(h);
+  }
+  if (ded.length != 2) return [];
+  final (_, i1, t1, j1, p) = ded[0];
+  final (_, i2, t2, j2, q) = ded[1];
+  final inner = [for (var k = j1 + 1; k <= j2; k++) c[k]];
+  List<math.Point<double>> chain(int ia, double ta, int ib, double tb) {
+    var m = (ib - ia) % n;
+    if (m == 0 && tb < ta) m = n;
+    return [for (var k = 1; k <= m; k++) r[(ia + k) % n]];
+  }
+
+  final a = [p, ...chain(i1, t1, i2, t2), q, ...inner.reversed];
+  final b = [q, ...chain(i2, t2, i1, t1), p, ...inner];
+  List<LatLng> back(List<math.Point<double>> l) {
+    final out = <LatLng>[];
+    for (final x in l) {
+      final ll = pr.inv(x);
+      if (out.isEmpty || out.last != ll) out.add(ll);
+    }
+    if (out.length > 1 && out.first == out.last) out.removeLast();
+    return out;
+  }
+
+  final pa = back(a), pb = back(b);
+  if (pa.length < 3 || pb.length < 3) return [];
+  // вырезы — в ту часть, где они лежат
+  final ha = <List<LatLng>>[], hb = <List<LatLng>>[];
+  for (final h in field.holes) {
+    (_inside(h.first, pa) ? ha : hb).add(h);
+  }
+  return [Shape(pa, ha), Shape(pb, hb)];
+}
+
+bool _inside(LatLng p, List<LatLng> poly) {
+  var c = false;
+  for (var i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    final a = poly[i], b = poly[j];
+    if ((a.latitude > p.latitude) != (b.latitude > p.latitude) &&
+        p.longitude < (b.longitude - a.longitude) * (p.latitude - a.latitude) / (b.latitude - a.latitude) + a.longitude) {
+      c = !c;
+    }
+  }
+  return c;
 }
 
 /// Исправление самопересекающегося контура (buffer(0)). Части по убыванию площади.
@@ -114,25 +196,21 @@ bool isValidShape(Shape s) {
   }
 }
 
-/// Пересечение двух полей.
-List<Shape> intersect(Shape a, Shape b) {
-  final ops = GeomOps(a.outer.first);
-  return ops.shapes(_nn(ops.polygon(a).intersection(ops.polygon(b))));
-}
-
-/// a минус b.
-List<Shape> subtract(Shape a, Shape b) {
-  final ops = GeomOps(a.outer.first);
-  return ops.shapes(_nn(ops.polygon(a).difference(ops.polygon(b))));
-}
-
 /// Поворотная полоса шириной [width] м: (рабочая часть, полоса).
+/// Рабочая часть — buffer(−width); полоса строится как контур поля с «дырами» рабочей части.
 (List<Shape>, List<Shape>) headland(Shape s, double width) {
   final ops = GeomOps(s.outer.first);
-  final poly = ops.polygon(s);
-  final inner = _nn(poly.buffer(-width));
-  final ring = _nn(poly.difference(inner));
-  return (ops.shapes(inner), ops.shapes(ring));
+  final work = ops.shapes(_nn(ops.polygon(s).buffer(-width)));
+  // исходные вырезы, лежащие внутри рабочей части, уже «вычтены» её контуром
+  final freeHoles = s.holes.where((h) => !work.any((w) => _inside(h.first, w.outer))).toList();
+  final band = <Shape>[
+    Shape(s.outer, [...freeHoles, ...work.map((w) => w.outer)]),
+    // кольца вокруг исходных вырезов: расширенный вырез минус сам вырез
+    for (final w in work)
+      for (final grown in w.holes)
+        Shape(grown, s.holes.where((h) => _inside(h.first, grown)).toList()),
+  ];
+  return (work, band);
 }
 
 /// Покрытая площадь по треку с шириной захвата [width] м.
