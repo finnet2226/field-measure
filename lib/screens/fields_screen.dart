@@ -2,22 +2,44 @@ import 'package:flutter/material.dart';
 
 import '../data/export.dart';
 import '../data/storage.dart';
-import '../geo/measure.dart';
+import '../data/units.dart';
+import 'record_editor.dart';
+
+/// Что показать на карте: один или несколько замеров; edit — открыть контур на правку.
+class FieldAction {
+  final List<FieldRecord> records;
+  final bool edit;
+  FieldAction(this.records, {this.edit = false});
+}
+
+enum _Sort { date, name, area }
 
 class FieldsScreen extends StatefulWidget {
-  const FieldsScreen({super.key});
+  final AppSettings settings;
+  const FieldsScreen({super.key, required this.settings});
 
   @override
   State<FieldsScreen> createState() => _FieldsScreenState();
 }
 
 class _FieldsScreenState extends State<FieldsScreen> {
-  List<FieldRecord> _items = [];
+  List<FieldRecord> _all = [];
   bool _loading = true;
+  String _query = '';
+  bool _archive = false;
+  String? _season; // null — все сезоны
+  MeasureType? _typeFilter;
+  _Sort _sort = _Sort.date;
+  bool _grouped = true;
+  final Set<String> _sel = {};
+  final Set<String> _collapsed = {};
+
+  AppSettings get s => widget.settings;
 
   @override
   void initState() {
     super.initState();
+    _season = null;
     _reload();
   }
 
@@ -25,118 +47,468 @@ class _FieldsScreenState extends State<FieldsScreen> {
     final items = await FieldStore.load();
     if (!mounted) return;
     setState(() {
-      _items = items.reversed.toList();
+      _all = items;
       _loading = false;
+      _sel.removeWhere((id) => !items.any((e) => e.id == id));
     });
   }
 
-  Future<void> _export(List<FieldRecord> list, bool kml) async {
-    final path = await shareFields(list, kml: kml);
-    if (path != null && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Сохранено: $path'), duration: const Duration(seconds: 6)),
-      );
+  List<String> get _groups => _all.map((e) => e.group).where((g) => g.isNotEmpty).toSet().toList()..sort();
+
+  List<String> get _seasons => {..._all.map((e) => e.season), s.currentSeason}
+      .where((x) => x.isNotEmpty)
+      .toList()
+    ..sort((a, b) => b.compareTo(a));
+
+  List<FieldRecord> get _visible {
+    final q = _query.toLowerCase();
+    final list = _all.where((f) {
+      if (f.archived != _archive) return false;
+      if (_season != null && f.season != _season) return false;
+      if (_typeFilter != null && f.type != _typeFilter) return false;
+      if (q.isNotEmpty &&
+          !f.name.toLowerCase().contains(q) &&
+          !f.note.toLowerCase().contains(q) &&
+          !f.group.toLowerCase().contains(q)) {
+        return false;
+      }
+      return true;
+    }).toList();
+    switch (_sort) {
+      case _Sort.date:
+        list.sort((a, b) => b.updated.compareTo(a.updated));
+      case _Sort.name:
+        list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+      case _Sort.area:
+        list.sort((a, b) => b.area.compareTo(a.area));
+    }
+    return list;
+  }
+
+  List<FieldRecord> get _selected => _all.where((e) => _sel.contains(e.id)).toList();
+
+  void _toast(String m) => ScaffoldMessenger.of(context)
+      .showSnackBar(SnackBar(content: Text(m), duration: const Duration(seconds: 6)));
+
+  // ---------------- действия ----------------
+
+  Future<void> _export(List<FieldRecord> list) async {
+    final f = await showDialog<ExportFormat>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        title: Text('Экспорт (${list.length})'),
+        children: ExportFormat.values
+            .map((f) => SimpleDialogOption(onPressed: () => Navigator.pop(ctx, f), child: Text(f.title)))
+            .toList(),
+      ),
+    );
+    if (f == null) return;
+    try {
+      final path = await exportFields(list, f);
+      if (path != null) _toast('Сохранено: $path');
+    } catch (e) {
+      _toast('Ошибка экспорта: $e');
     }
   }
 
-  Future<void> _rename(FieldRecord f) async {
-    final c = TextEditingController(text: f.name);
-    final ok = await showDialog<bool>(
+  Future<void> _import() async {
+    try {
+      final res = await pickAndImport();
+      if (res == null) return;
+      if (res.isEmpty) {
+        _toast('В файле не найдено объектов');
+        return;
+      }
+      for (final r in res) {
+        if (r.season.isEmpty) r.season = s.currentSeason;
+      }
+      await FieldStore.addAll(res);
+      await _reload();
+      _toast('Импортировано: ${res.length}');
+    } catch (e) {
+      _toast('Ошибка импорта: ${e.toString().replaceFirst('Exception: ', '')}');
+    }
+  }
+
+  Future<String?> _askText(String title, String label, List<String> suggestions, {String initial = ''}) {
+    final c = TextEditingController(text: initial);
+    return showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Переименовать'),
-        content: TextField(controller: c, autofocus: true),
+        title: Text(title),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          TextField(controller: c, autofocus: true, decoration: InputDecoration(labelText: label)),
+          if (suggestions.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: suggestions
+                    .map((g) => ActionChip(label: Text(g), onPressed: () => Navigator.pop(ctx, g)))
+                    .toList(),
+              ),
+            ),
+        ]),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('OK')),
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('OK')),
         ],
       ),
     );
-    if (ok != true || c.text.trim().isEmpty) return;
-    final all = await FieldStore.load();
-    for (final e in all) {
-      if (e.id == f.id) e.name = c.text.trim();
+  }
+
+  Future<void> _bulk(String action) async {
+    final list = _selected;
+    if (list.isEmpty) return;
+    switch (action) {
+      case 'group':
+        final g = await _askText('Переместить в группу', 'Группа (пусто — без группы)', _groups);
+        if (g == null) return;
+        for (final r in list) {
+          r.group = g;
+        }
+        await FieldStore.upsertAll(list);
+        _toast('Группа «${g.isEmpty ? 'без группы' : g}»: ${list.length}');
+      case 'season':
+        final v = await _askText('Назначить сезон', 'Сезон', _seasons, initial: s.currentSeason);
+        if (v == null) return;
+        for (final r in list) {
+          r.season = v;
+        }
+        await FieldStore.upsertAll(list);
+        _toast('Сезон «$v»: ${list.length}');
+      case 'copy':
+        final v = await _askText('Копировать в новый сезон',
+            'Сезон (поля перейдут без фото и заметок)', _seasons,
+            initial: '${(int.tryParse(s.currentSeason) ?? DateTime.now().year) + 1}');
+        if (v == null || v.isEmpty) return;
+        final now = DateTime.now();
+        final copies = list
+            .map((r) => r.copy())
+            .map((c) => FieldRecord(
+                  id: FieldStore.newId(),
+                  name: c.name,
+                  type: c.type,
+                  points: c.points,
+                  created: now,
+                  group: c.group,
+                  season: v,
+                  color: c.color,
+                ))
+            .toList();
+        await FieldStore.addAll(copies);
+        _toast('Скопировано в сезон «$v»: ${copies.length}');
+      case 'archive':
+        for (final r in list) {
+          r.archived = !_archive;
+        }
+        await FieldStore.upsertAll(list);
+        _toast(_archive ? 'Возвращено из архива: ${list.length}' : 'В архиве: ${list.length}');
+      case 'export':
+        await _export(list);
+        return;
+      case 'show':
+        Navigator.pop(context, FieldAction(list));
+        return;
+      case 'delete':
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text('Удалить ${list.length} шт.?'),
+            content: const Text('Это нельзя отменить. Можно вместо этого переместить в архив.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Удалить')),
+            ],
+          ),
+        );
+        if (ok != true) return;
+        await FieldStore.removeAll(list.map((e) => e.id).toSet());
+        _toast('Удалено: ${list.length}');
     }
-    await FieldStore.saveAll(all);
+    _sel.clear();
+    await _reload();
+  }
+
+  Future<void> _renameGroup(String g) async {
+    final v = await _askText('Переименовать группу', 'Новое название', const [], initial: g);
+    if (v == null || v.isEmpty || v == g) return;
+    final list = _all.where((e) => e.group == g).toList();
+    for (final r in list) {
+      r.group = v;
+    }
+    await FieldStore.upsertAll(list);
+    await _reload();
+  }
+
+  Future<void> _openCard(FieldRecord f) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => RecordEditor(record: f, settings: s, isNew: false)),
+    );
     _reload();
   }
 
-  Future<void> _delete(FieldRecord f) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text('Удалить «${f.name}»?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Удалить')),
-        ],
-      ),
+  IconData _icon(MeasureType t) => switch (t) {
+        MeasureType.area => Icons.crop_square,
+        MeasureType.distance => Icons.timeline,
+        MeasureType.poi => Icons.place,
+      };
+
+  String _totals(List<FieldRecord> l) {
+    final a = l.fold<double>(0, (x, f) => x + f.area);
+    final d = l.where((f) => f.type == MeasureType.distance).fold<double>(0, (x, f) => x + f.perimeter);
+    return '${l.length} шт. · ${fmtArea(a, s.areaUnit)}'
+        '${d > 0 ? ' · линии ${fmtLength(d, s.lengthUnit)}' : ''}';
+  }
+
+  Widget _tile(FieldRecord f) {
+    final val = switch (f.type) {
+      MeasureType.area => '${fmtArea(f.area, s.areaUnit)} · P ${fmtLength(f.perimeter, s.lengthUnit)}',
+      MeasureType.distance => fmtLength(f.perimeter, s.lengthUnit),
+      MeasureType.poi => f.note.isEmpty ? 'Точка' : f.note,
+    };
+    final d = f.updated;
+    final selecting = _sel.isNotEmpty;
+    final checked = _sel.contains(f.id);
+    return ListTile(
+      selected: checked,
+      leading: selecting
+          ? Checkbox(value: checked, onChanged: (_) => setState(() => checked ? _sel.remove(f.id) : _sel.add(f.id)))
+          : Icon(_icon(f.type), color: Color(f.color), shadows: const [Shadow(blurRadius: 2)]),
+      title: Text(f.name),
+      subtitle: Text('$val\n'
+          '${f.season.isEmpty ? '' : '🗓 ${f.season} · '}'
+          '${!_grouped && f.group.isNotEmpty ? '📁 ${f.group} · ' : ''}'
+          '${d.day.toString().padLeft(2, '0')}.${d.month.toString().padLeft(2, '0')}.${d.year}'
+          '${f.photos.isNotEmpty ? ' · 📷 ${f.photos.length}' : ''}'),
+      isThreeLine: true,
+      onLongPress: () => setState(() => checked ? _sel.remove(f.id) : _sel.add(f.id)),
+      onTap: selecting
+          ? () => setState(() => checked ? _sel.remove(f.id) : _sel.add(f.id))
+          : () => Navigator.pop(context, FieldAction([f])),
+      trailing: selecting
+          ? null
+          : PopupMenuButton<String>(
+              onSelected: (v) {
+                switch (v) {
+                  case 'show':
+                    Navigator.pop(context, FieldAction([f]));
+                  case 'edit':
+                    Navigator.pop(context, FieldAction([f], edit: true));
+                  case 'card':
+                    _openCard(f);
+                  case 'export':
+                    _export([f]);
+                }
+              },
+              itemBuilder: (_) => [
+                const PopupMenuItem(value: 'show', child: Text('Показать на карте')),
+                if (f.type != MeasureType.poi)
+                  const PopupMenuItem(value: 'edit', child: Text('Изменить контур')),
+                const PopupMenuItem(
+                    value: 'card', child: Text('Карточка: группа, сезон, фото, высоты, загонки')),
+                const PopupMenuItem(value: 'export', child: Text('Экспорт')),
+              ],
+            ),
     );
-    if (ok != true) return;
-    await FieldStore.remove(f.id);
-    _reload();
+  }
+
+  List<Widget> _groupedList(List<FieldRecord> vis) {
+    final map = <String, List<FieldRecord>>{};
+    for (final f in vis) {
+      map.putIfAbsent(f.group, () => []).add(f);
+    }
+    final keys = map.keys.toList()
+      ..sort((a, b) => a.isEmpty ? 1 : (b.isEmpty ? -1 : a.toLowerCase().compareTo(b.toLowerCase())));
+    final out = <Widget>[];
+    for (final g in keys) {
+      final items = map[g]!;
+      final open = !_collapsed.contains(g);
+      final allSel = items.every((e) => _sel.contains(e.id));
+      out.add(Material(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+        child: ListTile(
+          dense: true,
+          leading: Icon(open ? Icons.folder_open : Icons.folder),
+          title: Text(g.isEmpty ? 'Без группы' : g, style: const TextStyle(fontWeight: FontWeight.bold)),
+          subtitle: Text(_totals(items)),
+          onTap: () => setState(() => open ? _collapsed.add(g) : _collapsed.remove(g)),
+          onLongPress: g.isEmpty ? null : () => _renameGroup(g),
+          trailing: IconButton(
+            tooltip: 'Выбрать всю группу',
+            icon: Icon(allSel ? Icons.check_box : Icons.check_box_outline_blank),
+            onPressed: () => setState(() {
+              if (allSel) {
+                _sel.removeAll(items.map((e) => e.id));
+              } else {
+                _sel.addAll(items.map((e) => e.id));
+              }
+            }),
+          ),
+        ),
+      ));
+      if (open) out.addAll(items.map(_tile));
+    }
+    return out;
   }
 
   @override
   Widget build(BuildContext context) {
-    final total = _items.fold<double>(0, (s, f) => s + f.area);
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('Мои поля'),
-        actions: [
-          if (_items.isNotEmpty)
-            PopupMenuButton<String>(
-              icon: const Icon(Icons.ios_share),
-              onSelected: (v) => _export(_items, v == 'kml'),
-              itemBuilder: (_) => const [
-                PopupMenuItem(value: 'kml', child: Text('Экспорт всех в KML')),
-                PopupMenuItem(value: 'geojson', child: Text('Экспорт всех в GeoJSON')),
-              ],
-            ),
-        ],
-      ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _items.isEmpty
-              ? const Center(child: Text('Пока нет сохранённых полей'))
-              : ListView(children: [
-                  ListTile(
-                    title: Text('Всего: ${_items.length} полей'),
-                    subtitle: Text(Measure.formatArea(total)),
+    final vis = _visible;
+    final selecting = _sel.isNotEmpty;
+
+    return PopScope(
+      canPop: !selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && selecting) setState(_sel.clear);
+      },
+      child: Scaffold(
+        appBar: selecting
+            ? AppBar(
+                leading: IconButton(icon: const Icon(Icons.close), onPressed: () => setState(_sel.clear)),
+                title: Text('Выбрано: ${_sel.length}'),
+                actions: [
+                  IconButton(
+                    tooltip: 'Выбрать все видимые',
+                    icon: const Icon(Icons.select_all),
+                    onPressed: () => setState(() => _sel.addAll(vis.map((e) => e.id))),
                   ),
-                  const Divider(height: 1),
-                  ..._items.map((f) => ListTile(
-                        leading: const Icon(Icons.grass),
-                        title: Text(f.name),
-                        subtitle: Text('${Measure.formatArea(f.area)}\n'
-                            'Периметр ${Measure.formatLength(f.perimeter)} · '
-                            '${f.created.day.toString().padLeft(2, '0')}.'
-                            '${f.created.month.toString().padLeft(2, '0')}.${f.created.year}'
-                            '${f.note.isNotEmpty ? '\n${f.note}' : ''}'),
-                        isThreeLine: true,
-                        onTap: () => Navigator.pop(context, f),
-                        trailing: PopupMenuButton<String>(
-                          onSelected: (v) {
-                            switch (v) {
-                              case 'kml':
-                                _export([f], true);
-                              case 'geojson':
-                                _export([f], false);
-                              case 'rename':
-                                _rename(f);
-                              case 'delete':
-                                _delete(f);
-                            }
-                          },
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(value: 'kml', child: Text('Отправить KML')),
-                            PopupMenuItem(value: 'geojson', child: Text('Отправить GeoJSON')),
-                            PopupMenuItem(value: 'rename', child: Text('Переименовать')),
-                            PopupMenuItem(value: 'delete', child: Text('Удалить')),
-                          ],
+                  IconButton(
+                    tooltip: 'Показать на карте',
+                    icon: const Icon(Icons.map),
+                    onPressed: () => _bulk('show'),
+                  ),
+                  PopupMenuButton<String>(
+                    onSelected: _bulk,
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(value: 'group', child: Text('Переместить в группу…')),
+                      const PopupMenuItem(value: 'season', child: Text('Назначить сезон…')),
+                      const PopupMenuItem(value: 'copy', child: Text('Копировать в новый сезон…')),
+                      PopupMenuItem(value: 'archive', child: Text(_archive ? 'Вернуть из архива' : 'В архив')),
+                      const PopupMenuItem(value: 'export', child: Text('Экспорт…')),
+                      const PopupMenuItem(value: 'delete', child: Text('Удалить')),
+                    ],
+                  ),
+                ],
+              )
+            : AppBar(
+                title: Text(_archive ? 'Архив' : 'Мои замеры'),
+                actions: [
+                  IconButton(
+                      icon: const Icon(Icons.file_open),
+                      tooltip: 'Импорт KML/KMZ/GeoJSON',
+                      onPressed: _import),
+                  if (vis.isNotEmpty)
+                    IconButton(
+                        icon: const Icon(Icons.ios_share),
+                        tooltip: 'Экспорт списка',
+                        onPressed: () => _export(vis)),
+                  PopupMenuButton<String>(
+                    icon: const Icon(Icons.sort),
+                    onSelected: (v) => setState(() {
+                      switch (v) {
+                        case 'date':
+                          _sort = _Sort.date;
+                        case 'name':
+                          _sort = _Sort.name;
+                        case 'area':
+                          _sort = _Sort.area;
+                        case 'group':
+                          _grouped = !_grouped;
+                      }
+                    }),
+                    itemBuilder: (_) => [
+                      const PopupMenuItem(value: 'date', child: Text('Сортировать по дате')),
+                      const PopupMenuItem(value: 'name', child: Text('Сортировать по названию')),
+                      const PopupMenuItem(value: 'area', child: Text('Сортировать по площади')),
+                      PopupMenuItem(
+                          value: 'group', child: Text(_grouped ? 'Без группировки' : 'Группировать по группам')),
+                    ],
+                  ),
+                ],
+              ),
+        body: _loading
+            ? const Center(child: CircularProgressIndicator())
+            : Column(children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                  child: Row(children: [
+                    Expanded(
+                      child: TextField(
+                        decoration: const InputDecoration(
+                          prefixIcon: Icon(Icons.search),
+                          hintText: 'Поиск',
+                          isDense: true,
+                          border: OutlineInputBorder(),
                         ),
-                      )),
-                ]),
+                        onChanged: (v) => setState(() => _query = v),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    SegmentedButton<bool>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(value: false, icon: Icon(Icons.list), tooltip: 'Активные'),
+                        ButtonSegment(value: true, icon: Icon(Icons.inventory_2), tooltip: 'Архив'),
+                      ],
+                      selected: {_archive},
+                      onSelectionChanged: (v) => setState(() {
+                        _archive = v.first;
+                        _sel.clear();
+                      }),
+                    ),
+                  ]),
+                ),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                  child: Row(children: [
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        avatar: const Icon(Icons.calendar_month, size: 16),
+                        label: const Text('Все сезоны'),
+                        selected: _season == null,
+                        onSelected: (_) => setState(() => _season = null),
+                      ),
+                    ),
+                    for (final se in _seasons)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          label: Text(se),
+                          selected: _season == se,
+                          onSelected: (v) => setState(() => _season = v ? se : null),
+                        ),
+                      ),
+                    const SizedBox(width: 8),
+                    for (final t in MeasureType.values)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: FilterChip(
+                          avatar: Icon(_icon(t), size: 16),
+                          label: Text(t.title),
+                          selected: _typeFilter == t,
+                          onSelected: (v) => setState(() => _typeFilter = v ? t : null),
+                        ),
+                      ),
+                  ]),
+                ),
+                ListTile(
+                  dense: true,
+                  title: Text('Итого: ${_totals(vis)}'),
+                  subtitle: const Text('Долгое нажатие — выбор нескольких; на группе — переименовать'),
+                ),
+                const Divider(height: 1),
+                Expanded(
+                  child: vis.isEmpty
+                      ? Center(child: Text(_archive ? 'Архив пуст' : 'Нет замеров'))
+                      : ListView(children: _grouped ? _groupedList(vis) : vis.map(_tile).toList()),
+                ),
+              ]),
+      ),
     );
   }
 }

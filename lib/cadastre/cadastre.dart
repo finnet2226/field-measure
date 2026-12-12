@@ -1,14 +1,12 @@
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_map/flutter_map.dart';
-import 'package:http/http.dart' as http;
-import 'package:http/io_client.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../geo/utm.dart';
+import '../map/tiles.dart';
 
 enum CadastreSource { none, nspd, gov4c }
 
@@ -52,18 +50,6 @@ Map<String, String> gov4cHeaders() => {
       'User-Agent': _browserUa,
       'Referer': 'https://map.gov4c.kz/egkn/',
     };
-
-/// НСПД использует сертификат НУЦ Минцифры, которому Android не доверяет.
-/// Разрешаем его ТОЛЬКО для доменов nspd.gov.ru.
-http.BaseClient buildHttpClient() {
-  final io = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 15)
-    ..badCertificateCallback = (cert, host, port) =>
-        host == 'nspd.gov.ru' || host.endsWith('.nspd.gov.ru');
-  return IOClient(io);
-}
-
-final http.BaseClient sharedClient = buildHttpClient();
 
 // ---------- Web Mercator helpers ----------
 const double _r = 6378137.0;
@@ -112,11 +98,11 @@ List<double> bboxIn(int epsg, List<LatLng> corners) {
 }
 
 /// Тайл-провайдер для ЕГКН: сервер ждёт viewparams=district_id и СК района (UTM).
-class Gov4cTileProvider extends NetworkTileProvider {
+class Gov4cTileProvider extends DiskTileProvider {
   final Gov4cSettings settings;
 
   Gov4cTileProvider(this.settings)
-      : super(headers: gov4cHeaders(), httpClient: sharedClient);
+      : super('gov4c_${settings.districtId}_${settings.epsg}', headers: gov4cHeaders());
 
   @override
   String getTileUrl(TileCoordinates c, TileLayer options) {
@@ -145,14 +131,16 @@ class Gov4cTileProvider extends NetworkTileProvider {
   }
 }
 
-Widget? cadastreLayer(CadastreSource src, Gov4cSettings g, double opacity) {
+/// Кадастровый слой как LayerSpec (для карты и для офлайн-загрузки).
+LayerSpec? cadastreSpec(CadastreSource src, Gov4cSettings g) {
   switch (src) {
     case CadastreSource.none:
       return null;
     case CadastreSource.nspd:
-      return Opacity(
-        opacity: opacity,
-        child: TileLayer(
+      final prov = DiskTileProvider('nspd', headers: nspdHeaders());
+      return LayerSpec(
+        'Кадастр НСПД',
+        TileLayer(
           key: const ValueKey('nspd'),
           wmsOptions: WMSTileLayerOptions(
             baseUrl: '$nspdWms?',
@@ -161,28 +149,29 @@ Widget? cadastreLayer(CadastreSource src, Gov4cSettings g, double opacity) {
             format: 'image/png',
             transparent: true,
           ),
-          tileProvider: NetworkTileProvider(
-            headers: nspdHeaders(),
-            httpClient: sharedClient,
-            silenceExceptions: true,
-          ),
+          tileProvider: prov,
           userAgentPackageName: 'kz.fieldmeasure.app',
           minZoom: 10,
-          maxZoom: 20,
+          maxNativeZoom: 19,
         ),
+        prov,
+        19,
       );
     case CadastreSource.gov4c:
       if (g.districtId == 0) return null;
-      return Opacity(
-        opacity: opacity,
-        child: TileLayer(
+      final prov = Gov4cTileProvider(g);
+      return LayerSpec(
+        'Кадастр ЕГКН',
+        TileLayer(
           key: ValueKey('gov4c-${g.districtId}-${g.epsg}'),
           urlTemplate: '$gov4cWms?z={z}&x={x}&y={y}',
-          tileProvider: Gov4cTileProvider(g),
+          tileProvider: prov,
           userAgentPackageName: 'kz.fieldmeasure.app',
           minZoom: 10,
-          maxZoom: 20,
+          maxNativeZoom: 19,
         ),
+        prov,
+        19,
       );
   }
 }
