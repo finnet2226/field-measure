@@ -176,7 +176,7 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> {
       if (dd < best) best = dd;
     }
     if (!best.isFinite) return null;
-    final k = (best / _w).floor().clamp(0, math.max(0, _hlPasses - 1));
+    final k = (best / _w).floor().clamp(0, math.max(0, _hlPasses - 1)).toInt();
     return (best - (k + 0.5) * _w, k);
   }
 
