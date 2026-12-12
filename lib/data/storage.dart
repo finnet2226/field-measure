@@ -410,6 +410,8 @@ class AppSettings {
   bool agroRotation = true;
   bool agroWeather = true;
   bool agroYield = true;
+  bool agroCrop = true; // состояние посевов: фазы, влага, прогноз
+  bool cadWatchAuto = true; // автопроверка кадастра раз в сутки
   int ndviCloudMax = 40; // макс. облачность снимка, %
   // интерфейс
   bool cabMode = false; // режим «кабина»: крупные кнопки и точки
@@ -491,6 +493,8 @@ class AppSettings {
         'agroRotation': agroRotation,
         'agroWeather': agroWeather,
         'agroYield': agroYield,
+        'agroCrop': agroCrop,
+        'cadWatchAuto': cadWatchAuto,
         'ndviCloudMax': ndviCloudMax,
         'cabMode': cabMode,
         'onboardingDone': onboardingDone,
@@ -589,6 +593,8 @@ class AppSettings {
     agroRotation = v('agroRotation', agroRotation);
     agroWeather = v('agroWeather', agroWeather);
     agroYield = v('agroYield', agroYield);
+    agroCrop = v('agroCrop', agroCrop);
+    cadWatchAuto = v('cadWatchAuto', cadWatchAuto);
     ndviCloudMax = v('ndviCloudMax', ndviCloudMax);
     cabMode = v('cabMode', cabMode);
     onboardingDone = v('onboardingDone', onboardingDone);

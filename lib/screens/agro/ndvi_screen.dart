@@ -139,6 +139,9 @@ class _NdviScreenState extends State<NdviScreen> {
   final _base = TextEditingController(text: '100');
   final _spread = TextEditingController(text: '20');
   String _unit = 'кг/га';
+  // многолетние зоны
+  MultiYear? _my;
+  int _years = 4;
 
   FieldRecord get f => widget.field;
 
@@ -209,10 +212,43 @@ class _NdviScreenState extends State<NdviScreen> {
     try {
       final r = await fieldRaster(f, Scene(p.item, p.date, 0, fieldBbox(f)));
       final z = buildZones(r, _k);
-      if (mounted) setState(() => _zones = z);
+      if (mounted) {
+        setState(() {
+          _zones = z;
+          _my = null;
+        });
+      }
       if (mounted) setState(() => _status = '');
     } catch (e) {
       if (mounted) setState(() => _status = 'Зоны: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _buildMultiYear() async {
+    final y0 = int.tryParse(f.season) ?? DateTime.now().year;
+    // текущий сезон берём, только если лето уже прошло
+    final last = DateTime.now().isAfter(DateTime(y0, 8, 15)) ? y0 : y0 - 1;
+    final years = [for (var y = last; y > last - _years; y--) y];
+    setState(() {
+      _busy = true;
+      _status = 'Многолетний анализ…';
+    });
+    try {
+      final m = await multiYearRaster(f, years, onStatus: (t) {
+        if (mounted) setState(() => _status = t);
+      });
+      final z = buildZones(m.avg, _k);
+      if (mounted) {
+        setState(() {
+          _my = m;
+          _zones = z;
+          _status = '';
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _status = 'Многолетние зоны: $e');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -340,8 +376,37 @@ class _NdviScreenState extends State<NdviScreen> {
             FilledButton.icon(
               onPressed: cur == null || _busy ? null : _buildZones,
               icon: const Icon(Icons.auto_awesome_mosaic),
-              label: Text(z == null ? 'Построить зоны' : 'Перестроить зоны'),
+              label: Text(cur == null ? 'Зоны по снимку' : 'Зоны по снимку ${dm(cur.date)}'),
             ),
+            const SizedBox(height: 6),
+            Row(children: [
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: _busy ? null : _buildMultiYear,
+                  icon: const Icon(Icons.history),
+                  label: Text('Стабильные зоны за $_years г.'),
+                ),
+              ),
+              PopupMenuButton<int>(
+                tooltip: 'Сколько лет',
+                icon: const Icon(Icons.more_vert),
+                onSelected: (v) => setState(() => _years = v),
+                itemBuilder: (_) => [for (final y in [3, 4, 5, 6]) PopupMenuItem(value: y, child: Text('$y лет'))],
+              ),
+            ]),
+            Text('Многолетний анализ берёт лучший летний снимок каждого года и усредняет NDVI относительно поля — '
+                'зоны получаются устойчивыми и не зависят от погоды одного года.',
+                style: TextStyle(color: a.muted, fontSize: 12)),
+            if (_my != null && z != null) ...[
+              const SizedBox(height: 6),
+              Text('Годы: ${_my!.used.map((u) => '${u.$1} (${dm(u.$2)}, NDVI ${u.$3.toStringAsFixed(2)})').join(', ')}',
+                  style: const TextStyle(fontSize: 13)),
+              Text(
+                'Нестабильные участки: ${_my!.unstablePct.toStringAsFixed(0)}% поля'
+                '${_my!.unstablePct > 25 ? ' — много, зоны условные (влияет погода года, а не почва)' : ''}',
+                style: TextStyle(fontSize: 13, color: _my!.unstablePct > 25 ? Colors.orange : a.muted),
+              ),
+            ],
             if (z != null) ...[
               const SizedBox(height: 10),
               SegmentedButton<int>(
@@ -382,7 +447,9 @@ class _NdviScreenState extends State<NdviScreen> {
                 Row(children: [
                   Container(width: 16, height: 16, color: _zoneColor(c, z.k)),
                   const SizedBox(width: 8),
-                  Expanded(child: Text('${zoneName(z.k, c)} · NDVI ${z.meanNdvi[c].isNaN ? '—' : z.meanNdvi[c].toStringAsFixed(2)}')),
+                  Expanded(
+                      child: Text('${zoneName(z.k, c)} · ${_my != null ? 'индекс' : 'NDVI'} '
+                          '${z.meanNdvi[c].isNaN ? '—' : z.meanNdvi[c].toStringAsFixed(2)}')),
                   Text('${fmtHa(z.areaM2[c] / 10000)} · '),
                   Text('${_rates[c].toStringAsFixed(1)} $_unit', style: const TextStyle(fontWeight: FontWeight.w700)),
                 ]),

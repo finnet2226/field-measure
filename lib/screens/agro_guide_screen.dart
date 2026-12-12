@@ -9,11 +9,13 @@ import 'package:latlong2/latlong.dart';
 import '../data/storage.dart';
 import '../data/units.dart';
 import '../geo/geom_ops.dart';
+import '../geo/poly.dart';
 import '../geo/split.dart';
 import '../gps/position.dart';
 import '../map/layers.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import 'agro/agro_common.dart' show seasonFields, pickField;
 
 /// «Агроуказатель»: параллельное вождение по линиям AB и учёт обработанной площади.
 class AgroGuideScreen extends StatefulWidget {
@@ -38,6 +40,17 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> {
   double _uniqueArea = 0;
   bool _follow = true;
   String? _error;
+  // поле и поворотная полоса
+  FieldRecord? _field;
+  int _hlPasses = 1; // проходов в поворотной полосе
+  List<Shape> _band = [];
+  List<Shape> _work = [];
+  bool _edgeMode = false; // обвод края вместо гонов
+  double _fieldPct = 0;
+  // пропуски и перекрытия
+  String? _warn;
+  DateTime _lastWarnCheck = DateTime(2000);
+  DateTime _lastBeep = DateTime(2000);
 
   double get _w => widget.settings.implementWidth;
 
@@ -73,6 +86,16 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> {
         _track.add(p);
         if (_track.length - _chunkStart >= 25) _closeChunk();
       }
+      final now = DateTime.now();
+      if (_recording && now.difference(_lastWarnCheck).inMilliseconds > 900) {
+        _lastWarnCheck = now;
+        _warn = _checkSkipOverlap(f);
+        if (_warn != null && now.difference(_lastBeep).inSeconds >= 3) {
+          _lastBeep = now;
+          NativeBridge.beep(ms: 250);
+        }
+      }
+      if (!_recording) _warn = null;
     });
     if (_follow) {
       try {
@@ -99,6 +122,125 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> {
     } catch (_) {
       setState(() => _uniqueArea = sumArea(_chunks));
     }
+    final fl = _field;
+    if (fl != null && fl.area > 0) {
+      try {
+        final u = unionAll(_chunks);
+        var c = 0.0;
+        for (final part in fl.allParts) {
+          for (final x in u) {
+            c += intersectionArea(Shape(part.outer, part.holes), x);
+          }
+        }
+        setState(() => _fieldPct = (c / fl.area * 100).clamp(0.0, 100.0));
+      } catch (_) {}
+    }
+  }
+
+  /// Пропуск или перекрытие с уже обработанным (по точкам сбоку от агрегата).
+  String? _checkSkipOverlap(GpsFix f) {
+    if (_chunks.length < 2 || f.speed < 0.7 || f.heading < 0) return null;
+    final older = _chunks.sublist(0, _chunks.length - 1); // последний кусок — текущий проход
+    const d = Distance();
+    final p = LatLng(f.lat, f.lon);
+    bool covered(LatLng q) => older.any((c) => pointInField(q, c.outer, c.holes));
+    final half = _w / 2;
+    for (final (side, name) in [(-90.0, 'слева'), (90.0, 'справа')]) {
+      final brg = f.heading + side;
+      if (covered(d.offset(p, half - 0.4, brg))) {
+        // насколько заходим на обработанное
+        var o = 0.4;
+        for (final x in [1.0, 2.0, 3.0]) {
+          if (x < half && covered(d.offset(p, half - x, brg))) o = x;
+        }
+        return 'ПЕРЕКРЫТИЕ $name ≥ ${o.toStringAsFixed(1)} м';
+      }
+      if (!covered(d.offset(p, half + 0.4, brg))) {
+        for (final x in [1.0, 2.0, 3.5, 5.0]) {
+          if (x > _w) break;
+          if (covered(d.offset(p, half + x, brg))) return 'ПРОПУСК $name ≈ ${x.toStringAsFixed(1)} м';
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Обвод края: отклонение от середины ближайшего круга поворотной полосы (м, + — дальше от края).
+  (double, int)? _edgeGuidance() {
+    final fl = _field, f = _fix;
+    if (fl == null || f == null) return null;
+    final p = LatLng(f.lat, f.lon);
+    var best = double.infinity;
+    for (final part in fl.allParts) {
+      final (dd, _) = distanceToBoundary(p, part.outer);
+      if (dd < best) best = dd;
+    }
+    if (!best.isFinite) return null;
+    final k = (best / _w).floor().clamp(0, math.max(0, _hlPasses - 1));
+    return (best - (k + 0.5) * _w, k);
+  }
+
+  Future<void> _chooseField() async {
+    final list = await seasonFields(widget.settings.currentSeason);
+    if (!mounted) return;
+    final f = await pickField(context, list, title: 'Поле для работы');
+    if (f == null) return;
+    setState(() => _field = f);
+    _rebuildHeadland();
+    final pts = f.allParts.expand((x) => x.outer).toList();
+    try {
+      _mc.fitCamera(CameraFit.bounds(bounds: LatLngBounds.fromPoints(pts), padding: const EdgeInsets.all(30)));
+      _follow = false;
+    } catch (_) {}
+  }
+
+  void _rebuildHeadland() {
+    final f = _field;
+    if (f == null) return;
+    final band = <Shape>[], work = <Shape>[];
+    for (final part in f.allParts) {
+      try {
+        final (w, b) = headland(Shape(part.outer, part.holes), _hlPasses * _w);
+        work.addAll(w);
+        band.addAll(b);
+      } catch (_) {}
+    }
+    setState(() {
+      _band = band;
+      _work = work;
+    });
+  }
+
+  /// Линия AB вдоль самой длинной стороны рабочей части поля; первый гон — в половине захвата от неё.
+  void _abFromField() {
+    final ring = _work.isNotEmpty ? (_work..sort((a, b) => b.area.compareTo(a.area))).first.outer : _field?.points;
+    if (ring == null || ring.length < 3) {
+      toast(context, 'Сначала выберите поле');
+      return;
+    }
+    const d = Distance();
+    var bi = 0;
+    var bl = 0.0;
+    for (var i = 0; i < ring.length; i++) {
+      final l = d(ring[i], ring[(i + 1) % ring.length]);
+      if (l > bl) {
+        bl = l;
+        bi = i;
+      }
+    }
+    final a = ring[bi], b = ring[(bi + 1) % ring.length];
+    // с какой стороны от A→B лежит поле
+    final mid = LatLng((a.latitude + b.latitude) / 2, (a.longitude + b.longitude) / 2);
+    final brg = d.bearing(a, b);
+    final right = d.offset(mid, 2, brg + 90);
+    final inside = pointInPolygon(right, ring);
+    setState(() {
+      _a = a;
+      _b = b;
+      _shift = inside ? _w / 2 : -_w / 2;
+      _edgeMode = false;
+    });
+    toast(context, 'Линия AB — вдоль стороны ${bl.toStringAsFixed(0)} м, первый гон в ${(_w / 2).toStringAsFixed(1)} м от неё');
   }
 
   /// Смещение от ближайшей линии (м, + вправо), номер прохода.
@@ -182,6 +324,7 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> {
     if (v != null && v > 0.5) {
       setState(() => widget.settings.implementWidth = v);
       await widget.settings.save();
+      _rebuildHeadland();
     }
   }
 
@@ -219,9 +362,10 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> {
   @override
   Widget build(BuildContext context) {
     final s = widget.settings;
-    final g = _guidance();
+    final eg = _edgeMode ? _edgeGuidance() : null;
+    final g = _edgeMode ? null : _guidance();
     final f = _fix;
-    final off = g?.$1;
+    final off = _edgeMode ? eg?.$1 : g?.$1;
     final absOff = off?.abs() ?? 0;
     final barColor = off == null
         ? Colors.grey
@@ -246,23 +390,40 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> {
           color: barColor,
           padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 12),
           child: Row(children: [
-            Icon(off != null && off > 0.3 ? Icons.arrow_back : Icons.circle_outlined, color: Colors.white, size: 34),
+            Icon(!_edgeMode && off != null && off > 0.3 ? Icons.arrow_back : Icons.circle_outlined, color: Colors.white, size: 34),
             Expanded(
               child: Column(children: [
                 Text(
-                  off == null
-                      ? (_a == null ? 'Поставьте точку A' : (_b == null ? 'Проедьте и поставьте точку B' : 'Ожидание GPS'))
-                      : '${off > 0 ? 'ВЛЕВО' : (off < 0 ? 'ВПРАВО' : 'ПРЯМО')} ${(absOff * 100).toStringAsFixed(0)} см',
+                  _edgeMode
+                      ? (off == null
+                          ? (_field == null ? 'Выберите поле' : 'Ожидание GPS')
+                          : absOff < 0.3
+                              ? 'ПО КРАЮ ✓'
+                              : '${off > 0 ? 'К КРАЮ' : 'ОТ КРАЯ'} ${(absOff * 100).toStringAsFixed(0)} см')
+                      : off == null
+                          ? (_a == null ? 'Поставьте точку A' : (_b == null ? 'Проедьте и поставьте точку B' : 'Ожидание GPS'))
+                          : '${off > 0 ? 'ВЛЕВО' : (off < 0 ? 'ВПРАВО' : 'ПРЯМО')} ${(absOff * 100).toStringAsFixed(0)} см',
                   style: const TextStyle(color: Colors.white, fontSize: 26, fontWeight: FontWeight.bold),
                 ),
                 if (g != null)
                   Text('Проход ${g.$2 >= 0 ? '+' : ''}${g.$2} · ширина ${_w.toStringAsFixed(1)} м',
                       style: const TextStyle(color: Colors.white, fontSize: 14)),
+                if (eg != null)
+                  Text('Обвод края: круг ${eg.$2 + 1} из $_hlPasses · ширина ${_w.toStringAsFixed(1)} м',
+                      style: const TextStyle(color: Colors.white, fontSize: 14)),
               ]),
             ),
-            Icon(off != null && off < -0.3 ? Icons.arrow_forward : Icons.circle_outlined, color: Colors.white, size: 34),
+            Icon(!_edgeMode && off != null && off < -0.3 ? Icons.arrow_forward : Icons.circle_outlined, color: Colors.white, size: 34),
           ]),
         ),
+        if (_warn != null)
+          Container(
+            width: double.infinity,
+            color: _warn!.startsWith('ПРОПУСК') ? Colors.deepOrange : Colors.purple,
+            padding: const EdgeInsets.all(8),
+            child: Text(_warn!, textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white, fontSize: 20, fontWeight: FontWeight.w800)),
+          ),
         if (_error != null)
           Container(width: double.infinity, color: Colors.red.shade100, padding: const EdgeInsets.all(8), child: Text(_error!)),
         Expanded(
@@ -279,6 +440,25 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> {
               ),
               children: [
                 for (final l in _layers.base) l.layer,
+                if (_field != null)
+                  PolygonLayer(polygons: [
+                    for (final b in _band)
+                      Polygon(
+                        points: b.outer,
+                        holePointsList: b.holes.isEmpty ? null : b.holes,
+                        color: Colors.orange.withValues(alpha: .22),
+                      ),
+                    for (final part in _field!.allParts)
+                      Polygon(
+                        points: part.outer,
+                        holePointsList: part.holes.isEmpty ? null : part.holes,
+                        color: Colors.transparent,
+                        borderColor: Colors.white,
+                        borderStrokeWidth: 2.5,
+                      ),
+                    for (final w in _work)
+                      Polygon(points: w.outer, color: Colors.transparent, borderColor: Colors.orangeAccent, borderStrokeWidth: 1.5),
+                  ]),
                 PolygonLayer(polygons: [
                   for (final c in _chunks)
                     Polygon(
@@ -290,7 +470,7 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> {
                     ),
                 ]),
                 PolylineLayer(polylines: [
-                  ..._lines(),
+                  if (!_edgeMode) ..._lines(),
                   if (_track.length - _chunkStart >= 1 && _track.length >= 2)
                     Polyline(
                         points: _track.sublist(math.max(0, _chunkStart - 1)),
@@ -336,6 +516,7 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> {
                     Text('Обработано: ${fmtArea(covered, s.areaUnit)}', style: const TextStyle(fontSize: 12)),
                     if (_uniqueArea > 0)
                       Text('Без перекрытий: ${fmtArea(_uniqueArea, s.areaUnit)}', style: const TextStyle(fontSize: 12)),
+                    if (_field != null) Text('${_field!.name}: обработано ${_fieldPct.toStringAsFixed(0)}%', style: const TextStyle(fontSize: 12)),
                   ]),
                 ),
               ),
@@ -347,6 +528,33 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> {
           child: Padding(
             padding: const EdgeInsets.all(8),
             child: Wrap(alignment: WrapAlignment.center, spacing: 8, runSpacing: 8, children: [
+              OutlinedButton.icon(
+                onPressed: _chooseField,
+                icon: const Icon(Icons.grass),
+                label: Text(_field == null ? 'Поле' : _field!.name, overflow: TextOverflow.ellipsis),
+              ),
+              if (_field != null) ...[
+                SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(value: true, label: Text('Обвод края')),
+                    ButtonSegment(value: false, label: Text('Гоны AB')),
+                  ],
+                  selected: {_edgeMode},
+                  onSelectionChanged: (v) => setState(() => _edgeMode = v.first),
+                ),
+                PopupMenuButton<int>(
+                  tooltip: 'Кругов поворотной полосы',
+                  onSelected: (v) {
+                    setState(() => _hlPasses = v);
+                    _rebuildHeadland();
+                  },
+                  itemBuilder: (_) => [
+                    for (final n in [1, 2, 3, 4]) PopupMenuItem(value: n, child: Text('$n круг(а) · ${(n * _w).toStringAsFixed(0)} м')),
+                  ],
+                  child: Chip(label: Text('Полоса: $_hlPasses × ${_w.toStringAsFixed(0)} м')),
+                ),
+                if (!_edgeMode) OutlinedButton(onPressed: _abFromField, child: const Text('AB по полю')),
+              ],
               OutlinedButton(onPressed: () => _setPoint(true), child: const Text('Точка A')),
               OutlinedButton(onPressed: _a == null ? null : () => _setPoint(false), child: const Text('Точка B')),
               IconButton.outlined(

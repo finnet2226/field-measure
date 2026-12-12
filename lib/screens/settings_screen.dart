@@ -68,7 +68,7 @@ class SettingsScreen extends StatelessWidget {
             child: Column(children: [
               ClipRRect(borderRadius: BorderRadius.circular(16), child: Image.asset('assets/logo_round.png', width: 72)),
               const SizedBox(height: 6),
-              const Text('Замер полей · версия 4.4', style: TextStyle(fontWeight: FontWeight.w600)),
+              const Text('Замер полей · версия 4.5', style: TextStyle(fontWeight: FontWeight.w600)),
               const SizedBox(height: 2),
               Text('Разработано К(Ф)Х Осёнов', style: TextStyle(color: Agro.of(context).muted)),
             ]),
@@ -156,6 +156,8 @@ List<Widget> _agro(BuildContext c, AppSettings s, void Function(VoidCallback) se
         _switch('Журнал работ', 'Посев, обработки, удобрения, СЗР, уборка по каждому полю', s.agroJournal,
             (v) => set(() => s.agroJournal = v)),
         _switch('Урожайность', 'По зачётному весу рейсов или вручную', s.agroYield, (v) => set(() => s.agroYield = v)),
+        _switch('Состояние посевов', 'Фазы развития по сумме температур, влага в почве, прогноз урожая', s.agroCrop,
+            (v) => set(() => s.agroCrop = v)),
         _switch('Спутник NDVI', 'Снимки Sentinel-2, зоны продуктивности, карты-задания', s.agroNdvi,
             (v) => set(() => s.agroNdvi = v)),
         _switch('Севооборот', 'План, оценка предшественников, рекомендации', s.agroRotation,

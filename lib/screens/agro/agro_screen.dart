@@ -5,6 +5,7 @@ import '../../data/storage.dart';
 import '../../ui/widgets.dart';
 import '../rotation_screen.dart';
 import 'agro_common.dart';
+import 'crop_screen.dart';
 import 'journal_screen.dart';
 import 'ndvi_screen.dart';
 import 'weather_screen.dart';
@@ -85,6 +86,13 @@ class _AgroScreenState extends State<AgroScreen> {
           title: 'Урожайность',
           subtitle: 'По зачётному весу рейсов или вручную',
           onTap: () => open(YieldScreen(settings: s)),
+        ),
+      if (s.agroCrop)
+        ToolTile(
+          icon: Icons.spa,
+          title: 'Состояние посевов',
+          subtitle: 'Фаза развития, влага в почве, прогноз урожая',
+          onTap: () => open(CropOverviewScreen(settings: s)),
         ),
       if (s.agroNdvi)
         ToolTile(

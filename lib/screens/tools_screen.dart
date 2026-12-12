@@ -5,7 +5,9 @@ import '../data/storage.dart';
 import '../ui/widgets.dart';
 import 'agro_guide_screen.dart';
 import 'cadastre_screens.dart';
+import 'cad_watch_screen.dart';
 import 'fort_screen.dart';
+import 'fort_time_screen.dart';
 import 'navigate_screen.dart';
 import 'overlaps_screen.dart';
 import 'rotation_screen.dart';
@@ -55,6 +57,13 @@ class ToolsScreen extends StatelessWidget {
                 subtitle: 'Техника онлайн, треки, обработанная площадь',
                 onTap: () => open(FortScreen(settings: s)),
               ),
+            if (s.fortEnabled)
+              ToolTile(
+                icon: Icons.schedule,
+                title: 'Время техники',
+                subtitle: 'Работа, переезды, простои, табель в Excel',
+                onTap: () => open(FortTimeScreen(settings: s)),
+              ),
             ToolTile(
               icon: Icons.route,
               title: 'Треки техники',
@@ -96,9 +105,10 @@ class ToolsScreen extends StatelessWidget {
               onTap: () => open(TrashScreen(settings: s)),
             ),
           ]),
-          if (s.cadastreSearch) ...[
+          ...[
             const SectionHeader('Кадастр', icon: Icons.account_balance),
             grid([
+              if (s.cadastreSearch)
               ToolTile(
                 icon: Icons.travel_explore,
                 title: 'Участок по номеру',
@@ -108,6 +118,12 @@ class ToolsScreen extends StatelessWidget {
                   if (!context.mounted) return;
                   open(CadastreSearchScreen(settings: s, saved: saved));
                 },
+              ),
+              ToolTile(
+                icon: Icons.verified_user,
+                title: 'Контроль кадастра',
+                subtitle: 'Уведомления об изменениях участков под полями',
+                onTap: () => open(CadWatchScreen(settings: s)),
               ),
             ]),
           ],

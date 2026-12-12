@@ -139,16 +139,22 @@ Future<List<int>> fieldsXlsx(List<FieldRecord> fields) async {
       ]
   ];
 
-  final sheet1 = _sheet(head, rows, [28, 8, 16, 8, 18, 12, 12, 11, 14, 8, 13, 13, 14, 14, 8, 10, 7, 30, 11, 11]);
-  final sheet2 = _sheet(wHead, wRows, [11, 24, 8, 20, 20, 26, 9, 8, 11, 12, 18, 18, 12, 30]);
+  return buildXlsx([
+    ('Поля', head, rows, [28, 8, 16, 8, 18, 12, 12, 11, 14, 8, 13, 13, 14, 14, 8, 10, 7, 30, 11, 11]),
+    ('Журнал работ', wHead, wRows, [11, 24, 8, 20, 20, 26, 9, 8, 11, 12, 18, 18, 12, 30]),
+  ]);
+}
+
+/// Книга Excel из нескольких листов: (имя, заголовки, строки, ширины колонок).
+List<int> buildXlsx(List<(String, List<String>, List<List<Object?>>, List<double>)> sheets) {
+  final n = sheets.length;
   final files = <String, String>{
     '[Content_Types].xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
         '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
         '<Default Extension="xml" ContentType="application/xml"/>'
         '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
-        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
-        '<Override PartName="/xl/worksheets/sheet2.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '${[for (var i = 1; i <= n; i++) '<Override PartName="/xl/worksheets/sheet$i.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'].join()}'
         '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
         '</Types>',
     '_rels/.rels': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -157,18 +163,16 @@ Future<List<int>> fieldsXlsx(List<FieldRecord> fields) async {
         '</Relationships>',
     'xl/workbook.xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
-        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
-        '<sheets><sheet name="Поля" sheetId="1" r:id="rId1"/><sheet name="Журнал работ" sheetId="2" r:id="rId2"/></sheets>'
-        '</workbook>',
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
+        '${[for (var i = 1; i <= n; i++) '<sheet name="${_x(sheets[i - 1].$1)}" sheetId="$i" r:id="rId$i"/>'].join()}'
+        '</sheets></workbook>',
     'xl/_rels/workbook.xml.rels': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
-        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/>'
-        '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+        '${[for (var i = 1; i <= n; i++) '<Relationship Id="rId$i" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet$i.xml"/>'].join()}'
+        '<Relationship Id="rId${n + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
         '</Relationships>',
     'xl/styles.xml': _styles,
-    'xl/worksheets/sheet1.xml': sheet1,
-    'xl/worksheets/sheet2.xml': sheet2,
+    for (var i = 1; i <= n; i++) 'xl/worksheets/sheet$i.xml': _sheet(sheets[i - 1].$2, sheets[i - 1].$3, sheets[i - 1].$4),
   };
   final arch = Archive();
   for (final e in files.entries) {

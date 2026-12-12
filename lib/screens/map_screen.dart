@@ -34,6 +34,7 @@ import 'gps_average_dialog.dart';
 import 'navigate_screen.dart';
 import 'offline_screen.dart';
 import 'record_editor.dart';
+import 'route_screen.dart';
 import 'slope_screen.dart';
 
 enum Mode { view, draw, gps, poi }
@@ -1650,6 +1651,9 @@ class _MapScreenState extends State<MapScreen> {
               MaterialPageRoute(
                   builder: (_) => NavigateScreen(
                       target: f.type == MeasureType.poi ? f.points.first : f.center, targetName: f.name, settings: _s)))),
+          if (f.type == MeasureType.area)
+            act(Icons.alt_route, 'По дорогам', () => Navigator.push(
+                context, MaterialPageRoute(builder: (_) => RouteScreen(settings: _s, field: f)))),
           if (f.type == MeasureType.area) act(Icons.social_distance, 'До границы', () => _distanceTo(f)),
           if (f.type == MeasureType.area)
             act(Icons.terrain, 'Уклоны', () => Navigator.push(

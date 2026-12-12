@@ -321,3 +321,92 @@ String ndviMeaning(double v) {
   if (v < 0.7) return 'хорошая вегетация';
   return 'очень густой посев';
 }
+
+/// Многолетняя картина поля: средний относительный NDVI за несколько лет.
+class MultiYear {
+  final NdviRaster avg; // значения относительно среднего по полю (≈1.0)
+  final Float32List std; // разброс между годами
+  final List<(int, DateTime, double)> used; // год, дата снимка, средний NDVI
+  final double unstablePct; // доля участков, которые из года в год ведут себя по-разному
+  MultiYear(this.avg, this.std, this.used, this.unstablePct);
+}
+
+/// Лучший летний снимок года: наибольший средний NDVI среди малооблачных.
+Future<(Scene, double)?> _bestSummer(FieldRecord f, int year, int cloudMax) async {
+  final scenes = await searchScenes(f, DateTime(year, 6, 10), DateTime(year, 8, 10), cloudMax: cloudMax);
+  if (scenes.isEmpty) return null;
+  scenes.sort((a, b) => a.cloud.compareTo(b.cloud));
+  (Scene, double)? best;
+  for (final s in scenes.take(4)) {
+    try {
+      final p = await fieldNdvi(f, s);
+      if (p.mean.isNaN || (p.cloud >= 0 && p.cloud > 15)) continue;
+      if (best == null || p.mean > best.$2) best = (s, p.mean);
+    } catch (_) {}
+  }
+  return best;
+}
+
+Future<MultiYear> multiYearRaster(FieldRecord f, List<int> years,
+    {int cloudMax = 30, void Function(String)? onStatus}) async {
+  final rasters = <(NdviRaster, int, DateTime, double)>[];
+  for (final y in years) {
+    onStatus?.call('$y: поиск летнего снимка…');
+    final b = await _bestSummer(f, y, cloudMax);
+    if (b == null) continue;
+    onStatus?.call('$y: загрузка растра…');
+    try {
+      final r = await fieldRaster(f, b.$1);
+      rasters.add((r, y, b.$1.date, b.$2));
+    } catch (_) {}
+  }
+  if (rasters.length < 2) throw NdviError('Нашлось меньше двух безоблачных летних снимков — уменьшите число лет или поднимите порог облачности');
+  final base = rasters.first.$1;
+  final w = base.w, h = base.h;
+  final sum = Float32List(w * h), sum2 = Float32List(w * h);
+  final cnt = Int32List(w * h);
+  for (final (r, _, _, _) in rasters) {
+    var m = 0.0, n = 0;
+    for (final v in r.v) {
+      if (!v.isNaN) {
+        m += v;
+        n++;
+      }
+    }
+    if (n == 0) continue;
+    m /= n;
+    for (var y = 0; y < h; y++) {
+      final sy = (y * r.h / h).floor().clamp(0, r.h - 1);
+      for (var x = 0; x < w; x++) {
+        final sx = (x * r.w / w).floor().clamp(0, r.w - 1);
+        final v = r.at(sx, sy);
+        if (v.isNaN || m <= 0) continue;
+        final rel = v / m;
+        sum[y * w + x] += rel;
+        sum2[y * w + x] += rel * rel;
+        cnt[y * w + x]++;
+      }
+    }
+  }
+  final avg = Float32List(w * h), std = Float32List(w * h);
+  var valid = 0, unstable = 0;
+  for (var i = 0; i < w * h; i++) {
+    if (base.v[i].isNaN || cnt[i] < 2) {
+      avg[i] = double.nan;
+      std[i] = double.nan;
+      continue;
+    }
+    final mean = sum[i] / cnt[i];
+    final varc = (sum2[i] / cnt[i] - mean * mean).clamp(0.0, 10.0);
+    avg[i] = mean;
+    std[i] = math.sqrt(varc);
+    valid++;
+    if (std[i] > 0.15) unstable++;
+  }
+  return MultiYear(
+    NdviRaster(w, h, avg, base.west, base.south, base.east, base.north),
+    std,
+    [for (final r in rasters) (r.$2, r.$3, r.$4)],
+    valid == 0 ? 0 : unstable / valid * 100,
+  );
+}

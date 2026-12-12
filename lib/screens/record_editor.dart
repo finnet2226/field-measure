@@ -20,6 +20,7 @@ import 'agro/ndvi_screen.dart';
 import 'agro/weather_screen.dart';
 import 'agro/yield_screen.dart';
 import 'navigate_screen.dart';
+import 'route_screen.dart';
 import 'slope_screen.dart';
 
 /// Карточка замера: название, группа, сезон, архив, цвет, заметка, фото,
@@ -352,6 +353,12 @@ class _RecordEditorState extends State<RecordEditor> {
                 Navigator.popUntil(context, (r) => r.isFirst);
                 AppBus.showOnMap(FieldAction([widget.record], kind: MapActionKind.cut));
               },
+            ),
+          if (r.type == MeasureType.area && !widget.isNew)
+            OutlinedButton.icon(
+              icon: const Icon(Icons.alt_route),
+              label: const Text('Маршрут по дорогам'),
+              onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => RouteScreen(settings: s, field: r))),
             ),
           if (r.type == MeasureType.area)
             OutlinedButton.icon(

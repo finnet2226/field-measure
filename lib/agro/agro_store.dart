@@ -202,6 +202,10 @@ class AgroData {
   Map<String, Map<String, String>> plans = {}; // lineage → сезон → плановая культура
   Map<String, List<NdviPoint>> ndvi = {}; // fieldId → ряд NDVI
   Map<String, String> ndviSig = {}; // fieldId → подпись контура (сброс кэша при правке)
+  Map<String, Map<String, dynamic>> params = {}; // fieldId → параметры (дата посева, почва, запас влаги)
+  Map<String, Map<String, dynamic>> cadWatch = {}; // fieldId → снимок кадастрового участка
+  List<Map<String, dynamic>> cadEvents = []; // история изменений кадастра
+  Map<String, String> operators = {}; // id техники Fort → механизатор
 
   Map<String, dynamic> toJson() => {
         'version': 1,
@@ -210,6 +214,10 @@ class AgroData {
         'plans': plans,
         'ndvi': ndvi.map((k, v) => MapEntry(k, v.map((e) => e.toJson()).toList())),
         'ndviSig': ndviSig,
+        'params': params,
+        'cadWatch': cadWatch,
+        'cadEvents': cadEvents,
+        'operators': operators,
       };
 
   static AgroData fromJson(Map<String, dynamic> j) {
@@ -249,6 +257,15 @@ class AgroData {
     }
     final s = j['ndviSig'];
     if (s is Map) d.ndviSig = {for (final e in s.entries) '${e.key}': '${e.value}'};
+    Map<String, Map<String, dynamic>> mm(dynamic x) => x is Map
+        ? {for (final e in x.entries) if (e.value is Map) '${e.key}': (e.value as Map).cast<String, dynamic>()}
+        : {};
+    d.params = mm(j['params']);
+    d.cadWatch = mm(j['cadWatch']);
+    final ce = j['cadEvents'];
+    if (ce is List) d.cadEvents = ce.whereType<Map>().map((e) => e.cast<String, dynamic>()).toList();
+    final op = j['operators'];
+    if (op is Map) d.operators = {for (final e in op.entries) '${e.key}': '${e.value}'};
     return d;
   }
 
@@ -311,6 +328,10 @@ class AgroStore {
     }
     cur.ndvi.addAll(inc.ndvi);
     cur.ndviSig.addAll(inc.ndviSig);
+    cur.params.addAll(inc.params);
+    cur.cadWatch.addAll(inc.cadWatch);
+    cur.cadEvents.addAll(inc.cadEvents);
+    cur.operators.addAll(inc.operators);
     await save(cur);
   }
 

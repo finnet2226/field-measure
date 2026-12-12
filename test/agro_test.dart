@@ -1,6 +1,10 @@
 import 'dart:typed_data';
 
 import 'package:field_measure/agro/agro_store.dart';
+import 'package:field_measure/agro/crop_model.dart';
+import 'package:field_measure/cadastre/cad_watch.dart';
+import 'package:field_measure/fort/time_report.dart';
+import 'package:field_measure/geo/roads.dart';
 import 'package:field_measure/agro/ndvi.dart';
 import 'package:field_measure/agro/rotation_engine.dart';
 import 'package:field_measure/agro/weather.dart';
@@ -137,5 +141,91 @@ void main() {
     final res = computeFieldWork(pts, [field], 10);
     expect(res.length, 1);
     expect(res.first.pct, greaterThan(85));
+  });
+
+  test('Фенология и влага: пшеница, тёплый сухой месяц', () {
+    final sow = DateTime(2026, 5, 10);
+    final days = [for (var i = 0; i < 40; i++) DayWx(sow.add(Duration(days: i)), 18, i % 10 == 0 ? 12 : 0, 4.5, false)];
+    final st = cropStatus(crop: 'Пшеница яровая', sowing: sow, days: days, tawMm: 150, startMm: 120);
+    // 40 дней × 13° = 520 °C → выход в трубку
+    expect(st.phase!.gdd, closeTo(520, 1));
+    expect(st.pheno!.phases[st.phase!.index].name, 'Выход в трубку');
+    expect(st.nowMm, lessThan(120)); // испаряемость больше осадков
+    expect(st.nowMm, greaterThanOrEqualTo(0));
+  });
+
+  test('Прогноз урожая: своя регрессия и региональная', () {
+    final own = [(0.5, 18.0), (0.6, 22.0), (0.7, 26.0), (0.8, 30.0)];
+    final f = forecastYield('Пшеница яровая', 0.65, own)!;
+    expect(f.value, closeTo(24, 0.5));
+    final g = forecastYield('Пшеница яровая', 0.85, [])!;
+    expect(g.value, closeTo(40, 1));
+    expect(forecastYield('Пшеница яровая', double.nan, []), isNull);
+  });
+
+  test('Дороги: маршрут по двум соединённым линиям', () {
+    // Г-образная дорога: на восток 1 км, затем на север 1 км; поле у конца
+    const a = LatLng(51.0, 71.0);
+    final b = LatLng(51.0, 71.0 + 1000 / (111320 * 0.6293));
+    final c = LatLng(51.0 + 1000 / 111320, b.longitude);
+    final g = buildRoadGraph([
+      [a, b],
+      [LatLng(b.latitude + 5 / 111320, b.longitude), c], // конец рядом (5 м) — перекрёсток
+    ]);
+    final fieldPts = [
+      LatLng(c.latitude + 20 / 111320, c.longitude - 0.001),
+      LatLng(c.latitude + 20 / 111320, c.longitude + 0.001),
+      LatLng(c.latitude + 300 / 111320, c.longitude + 0.001),
+      LatLng(c.latitude + 300 / 111320, c.longitude - 0.001),
+    ];
+    final r = routeTo(g, a, fieldPts)!;
+    expect(r.roadM, closeTo(2000, 30));
+    expect(r.endOffM, closeTo(20, 3));
+  });
+
+  test('Время техники: работа на поле и переезд', () {
+    const lat0 = 51.0, lon0 = 71.0;
+    final field = FieldRecord(
+      id: 'f',
+      name: 'Поле 1',
+      points: const [LatLng(lat0, lon0), LatLng(lat0, lon0 + 0.01), LatLng(lat0 + 0.01, lon0 + 0.01), LatLng(lat0 + 0.01, lon0)],
+      created: DateTime(2026),
+    );
+    final pts = <FortPoint>[];
+    var t = DateTime(2026, 6, 1, 8);
+    // 30 мин переезд вне поля, 60 мин работа в поле, 20 мин стоянка в поле
+    for (var i = 0; i < 30; i++) {
+      pts.add(FortPoint(t, LatLng(lat0 - 0.01, lon0 + i * 0.0003), 20));
+      t = t.add(const Duration(minutes: 1));
+    }
+    for (var i = 0; i < 60; i++) {
+      pts.add(FortPoint(t, LatLng(lat0 + 0.005, lon0 + 0.001 + i * 0.0001), 10));
+      t = t.add(const Duration(minutes: 1));
+    }
+    for (var i = 0; i < 20; i++) {
+      pts.add(FortPoint(t, const LatLng(lat0 + 0.005, lon0 + 0.007), 0));
+      t = t.add(const Duration(minutes: 1));
+    }
+    final d = computeDayTime(DateTime(2026, 6, 1), pts, [field]);
+    expect(d.transfer.inMinutes, closeTo(30, 2));
+    expect(d.work.inMinutes, closeTo(60, 2));
+    expect(d.stopField.inMinutes, closeTo(19, 2));
+    expect(d.byField['Поле 1']!.inMinutes, closeTo(60, 2));
+  });
+
+  test('Кадастр: отличия снимков', () {
+    final old = {
+      'cad': '01:02:0003001:15',
+      'area': 1000000.0,
+      'sig': '10:123',
+      'fields': {'Категория земель': 'Земли с/х назначения', 'Дата обновления': '2025-01-01'},
+    };
+    final same = {...old, 'fields': {'Категория земель': 'Земли с/х назначения', 'Дата обновления': '2026-01-01'}};
+    expect(diffSnapshots(old, same), isEmpty);
+    final changed = {...old, 'area': 900000.0, 'fields': {'Категория земель': 'Земли населённых пунктов'}};
+    final d = diffSnapshots(old, changed);
+    expect(d.any((x) => x.startsWith('Площадь')), isTrue);
+    expect(d.any((x) => x.contains('Категория')), isTrue);
+    expect(diffSnapshots(old, null), isNotEmpty);
   });
 }

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'app_bus.dart';
+import 'cadastre/cad_watch.dart';
 import 'data/secure.dart';
 import 'data/storage.dart';
 import 'fort/fort_service.dart';
@@ -25,6 +26,8 @@ Future<void> main() async {
   AppBus.dataChanged.addListener(FortService.instance.fieldsChanged);
   final locked = settings.lockEnabled && await Secure.hasPin();
   runApp(FieldMeasureApp(settings: settings, locked: locked));
+  // контроль кадастра — в фоне, через 15 с после запуска
+  Future.delayed(const Duration(seconds: 15), () => autoCheckCadastre(settings).catchError((_) {}));
 }
 
 class FieldMeasureApp extends StatefulWidget {
