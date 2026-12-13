@@ -17,7 +17,7 @@ class CadWatchScreen extends StatefulWidget {
   State<CadWatchScreen> createState() => _CadWatchScreenState();
 }
 
-class _CadWatchScreenState extends State<CadWatchScreen> {
+class _CadWatchScreenState extends State<CadWatchScreen> with SafeSetState {
   AgroData? _d;
   bool _busy = false;
   String _status = '';

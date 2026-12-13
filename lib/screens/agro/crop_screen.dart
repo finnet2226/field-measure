@@ -70,7 +70,7 @@ class CropOverviewScreen extends StatefulWidget {
   State<CropOverviewScreen> createState() => _CropOverviewScreenState();
 }
 
-class _CropOverviewScreenState extends State<CropOverviewScreen> {
+class _CropOverviewScreenState extends State<CropOverviewScreen> with SafeSetState {
   final _rows = <_Row>[];
   bool _busy = false;
   int _done = 0;
@@ -183,7 +183,7 @@ class CropScreen extends StatefulWidget {
   State<CropScreen> createState() => _CropScreenState();
 }
 
-class _CropScreenState extends State<CropScreen> {
+class _CropScreenState extends State<CropScreen> with SafeSetState {
   FieldParams? _p;
   CropStatus? _st;
   YieldForecast? _yf;

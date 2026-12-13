@@ -34,6 +34,7 @@ import 'gps_average_dialog.dart';
 import 'navigate_screen.dart';
 import 'offline_screen.dart';
 import 'record_editor.dart';
+import 'passport_action.dart';
 import 'route_screen.dart';
 import 'slope_screen.dart';
 
@@ -53,7 +54,7 @@ class _Snapshot {
   _Snapshot(this.pts, this.holes);
 }
 
-class _MapScreenState extends State<MapScreen> {
+class _MapScreenState extends State<MapScreen> with SafeSetState {
   final _mc = MapController();
   final _miniMc = MapController();
   final _mapKey = GlobalKey();
@@ -120,6 +121,25 @@ class _MapScreenState extends State<MapScreen> {
     AppBus.fitPoints.addListener(_onFit);
     AppBus.calibrateLayers.addListener(_startCalibration);
     AppBus.calibrateGps.addListener(_startGpsCalibration);
+  }
+
+  /// Показать все поля на экране (по центру вида).
+  void _fitAllFields() {
+    var list = _visibleSaved.where((f) => f.type == MeasureType.area && !f.isStrip).toList();
+    if (list.isEmpty) list = _visibleSaved;
+    if (list.isEmpty) list = _saved.where((f) => !f.archived).toList();
+    final pts = [for (final f in list) for (final p in f.allParts) ...p.outer];
+    if (pts.isEmpty) {
+      toast(context, 'Нет сохранённых полей');
+      return;
+    }
+    try {
+      if (pts.length == 1) {
+        _mc.move(pts.first, 16);
+      } else {
+        _mc.fitCamera(CameraFit.bounds(bounds: LatLngBounds.fromPoints(pts), padding: const EdgeInsets.all(48)));
+      }
+    } catch (_) {}
   }
 
   void _onFit() {
@@ -1651,6 +1671,7 @@ class _MapScreenState extends State<MapScreen> {
               MaterialPageRoute(
                   builder: (_) => NavigateScreen(
                       target: f.type == MeasureType.poi ? f.points.first : f.center, targetName: f.name, settings: _s)))),
+          if (f.type == MeasureType.area) act(Icons.picture_as_pdf, 'Паспорт', () => passportAction(context, f, _s)),
           if (f.type == MeasureType.area)
             act(Icons.alt_route, 'По дорогам', () => Navigator.push(
                 context, MaterialPageRoute(builder: (_) => RouteScreen(settings: _s, field: f)))),
@@ -2150,6 +2171,13 @@ class _MapScreenState extends State<MapScreen> {
                 },
                 child: const Icon(Icons.center_focus_strong),
               ),
+            const SizedBox(height: 10),
+            FloatingActionButton.small(
+              heroTag: 'fitAll',
+              tooltip: 'Все поля на экран',
+              onPressed: _fitAllFields,
+              child: const Icon(Icons.fit_screen),
+            ),
             const SizedBox(height: 10),
             FloatingActionButton(
               heroTag: 'me',

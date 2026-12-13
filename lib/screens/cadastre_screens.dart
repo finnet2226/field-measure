@@ -23,7 +23,7 @@ class CadastreSearchScreen extends StatefulWidget {
   State<CadastreSearchScreen> createState() => _CadastreSearchScreenState();
 }
 
-class _CadastreSearchScreenState extends State<CadastreSearchScreen> {
+class _CadastreSearchScreenState extends State<CadastreSearchScreen> with SafeSetState {
   final _q = TextEditingController();
   bool _busy = false;
   ParcelInfo? _info;
@@ -172,7 +172,7 @@ class CompareScreen extends StatefulWidget {
   State<CompareScreen> createState() => _CompareScreenState();
 }
 
-class _CompareScreenState extends State<CompareScreen> {
+class _CompareScreenState extends State<CompareScreen> with SafeSetState {
   FieldRecord? _f;
   double _common = 0;
   String? _err;

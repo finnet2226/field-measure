@@ -20,7 +20,7 @@ class TrackerScreen extends StatefulWidget {
   State<TrackerScreen> createState() => _TrackerScreenState();
 }
 
-class _TrackerScreenState extends State<TrackerScreen> {
+class _TrackerScreenState extends State<TrackerScreen> with SafeSetState {
   final _log = TrackLogger.instance;
   late final _vehicle = TextEditingController(text: widget.settings.trackerVehicle);
   List<DayStats> _days = [];

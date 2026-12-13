@@ -19,12 +19,13 @@ class RotationScreen extends StatefulWidget {
   State<RotationScreen> createState() => _RotationScreenState();
 }
 
-class _RotationScreenState extends State<RotationScreen> {
+class _RotationScreenState extends State<RotationScreen> with SafeSetState {
   List<FieldRecord> _all = [];
   List<FieldRecord> _rows = []; // по одному полю на «линию» — самый свежий сезон
   AgroData? _d;
   late int _planYear = (int.tryParse(widget.settings.currentSeason) ?? DateTime.now().year) + 1;
   bool _loading = true;
+  final _histCache = <String, FieldHistory>{};
 
   @override
   void initState() {
@@ -33,7 +34,7 @@ class _RotationScreenState extends State<RotationScreen> {
   }
 
   Future<void> _reload() async {
-    final all = (await FieldStore.load()).where((e) => e.type == MeasureType.area).toList();
+    final all = (await FieldStore.load()).where((e) => e.type == MeasureType.area && !e.isStrip).toList();
     final d = await AgroStore.load();
     final byLine = <String, FieldRecord>{};
     for (final f in all.where((x) => !x.archived)) {
@@ -46,12 +47,13 @@ class _RotationScreenState extends State<RotationScreen> {
         _all = all;
         _rows = rows;
         _d = d;
+        _histCache.clear();
         _loading = false;
       });
     }
   }
 
-  FieldHistory _hist(FieldRecord f) => historyOf(f, _all, _d!);
+  FieldHistory _hist(FieldRecord f) => _histCache.putIfAbsent(f.id, () => historyOf(f, _all, _d!));
 
   /// Культура поля в плановом году: из записи поля этого сезона или из плана.
   String? _planned(FieldRecord f) {

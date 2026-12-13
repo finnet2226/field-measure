@@ -14,7 +14,7 @@ class TrashScreen extends StatefulWidget {
   State<TrashScreen> createState() => _TrashScreenState();
 }
 
-class _TrashScreenState extends State<TrashScreen> {
+class _TrashScreenState extends State<TrashScreen> with SafeSetState {
   List<FieldRecord> _items = [];
   bool _loading = true;
 

@@ -26,7 +26,7 @@ class AgroGuideScreen extends StatefulWidget {
   State<AgroGuideScreen> createState() => _AgroGuideScreenState();
 }
 
-class _AgroGuideScreenState extends State<AgroGuideScreen> {
+class _AgroGuideScreenState extends State<AgroGuideScreen> with SafeSetState {
   final _mc = MapController();
   late final ActiveLayers _layers = activeLayers(widget.settings);
   StreamSubscription<GpsFix>? _sub;
@@ -143,7 +143,11 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> {
     final older = _chunks.sublist(0, _chunks.length - 1); // последний кусок — текущий проход
     const d = Distance();
     final p = LatLng(f.lat, f.lon);
-    bool covered(LatLng q) => older.any((c) => pointInField(q, c.outer, c.holes));
+    bool covered(LatLng q) => older.any((c) {
+          final b = _box(c);
+          if (q.latitude < b[0] || q.latitude > b[2] || q.longitude < b[1] || q.longitude > b[3]) return false;
+          return pointInField(q, c.outer, c.holes);
+        });
     final half = _w / 2;
     for (final (side, name) in [(-90.0, 'слева'), (90.0, 'справа')]) {
       final brg = f.heading + side;
@@ -164,6 +168,19 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> {
     }
     return null;
   }
+
+  // рамки полос обработки: быстрая отсечка перед точной проверкой
+  static final _boxes = Expando<List<double>>();
+  static List<double> _box(Shape c) => _boxes[c] ??= () {
+        var s = 90.0, w = 180.0, n = -90.0, e = -180.0;
+        for (final p in c.outer) {
+          if (p.latitude < s) s = p.latitude;
+          if (p.latitude > n) n = p.latitude;
+          if (p.longitude < w) w = p.longitude;
+          if (p.longitude > e) e = p.longitude;
+        }
+        return [s, w, n, e];
+      }();
 
   /// Обвод края: отклонение от середины ближайшего круга поворотной полосы (м, + — дальше от края).
   (double, int)? _edgeGuidance() {

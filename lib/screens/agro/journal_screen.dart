@@ -16,7 +16,7 @@ class JournalScreen extends StatefulWidget {
   State<JournalScreen> createState() => _JournalScreenState();
 }
 
-class _JournalScreenState extends State<JournalScreen> {
+class _JournalScreenState extends State<JournalScreen> with SafeSetState {
   AgroData? _d;
   List<FieldRecord> _fields = [];
   late String _season = widget.field?.season ?? widget.settings.currentSeason;
@@ -223,7 +223,7 @@ const _operations = {
   WorkKind.other: ['Снегозадержание', 'Обследование', 'Отбор проб почвы'],
 };
 
-class _WorkEditorState extends State<WorkEditor> {
+class _WorkEditorState extends State<WorkEditor> with SafeSetState {
   late final WorkEntry? e = widget.entry;
   late FieldRecord? _field = widget.field;
   late DateTime _date = e?.date ?? DateTime.now();

@@ -25,7 +25,7 @@ class FortScreen extends StatefulWidget {
   State<FortScreen> createState() => _FortScreenState();
 }
 
-class _FortScreenState extends State<FortScreen> {
+class _FortScreenState extends State<FortScreen> with SafeSetState {
   final _svc = FortService.instance;
 
   @override
@@ -208,7 +208,7 @@ class _VehicleSheet extends StatefulWidget {
   State<_VehicleSheet> createState() => _VehicleSheetState();
 }
 
-class _VehicleSheetState extends State<_VehicleSheet> {
+class _VehicleSheetState extends State<_VehicleSheet> with SafeSetState {
   FortTrackView? _t;
   bool _busy = false;
   String? _err;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -70,6 +71,7 @@ class FieldRecord {
   int hatch; // 0 по культуре, 1 нет, 2..6 — вид штриховки
   DateTime? deletedAt; // в корзине
   List<FieldPart> parts; // дополнительные части (объединённые поля)
+  String parentId; // загонка: id поля, к которому она относится
 
   FieldRecord({
     required this.id,
@@ -93,6 +95,7 @@ class FieldRecord {
     this.hatch = 0,
     this.deletedAt,
     List<FieldPart>? parts,
+    this.parentId = '',
   })  : parts = parts ?? [],
         updated = updated ?? created,
         photos = photos ?? [],
@@ -111,8 +114,20 @@ class FieldRecord {
       holes.fold<double>(0, (a, h) => a + Measure.area(h)) +
       parts.fold<double>(0, (a, p) => a + p.holes.fold<double>(0, (b, h) => b + Measure.area(h)));
 
+  // кэш площади: пересчёт только при изменении контура
+  double? _areaMemo;
+  int _areaKey = 0;
+  int get _geomKey => Object.hash(identityHashCode(points), points.length, points.isEmpty ? null : points.first,
+      points.isEmpty ? null : points.last, identityHashCode(holes), holes.length, identityHashCode(parts), parts.length);
+
   /// Площадь нетто (за вычетом вырезов).
-  double get area => type == MeasureType.area ? (grossArea - holesArea).clamp(0, double.infinity).toDouble() : 0;
+  double get area {
+    if (type != MeasureType.area) return 0;
+    final k = _geomKey;
+    if (_areaMemo != null && k == _areaKey) return _areaMemo!;
+    _areaKey = k;
+    return _areaMemo = (grossArea - holesArea).clamp(0, double.infinity).toDouble();
+  }
 
   /// Все части поля: основная + дополнительные.
   List<FieldPart> get allParts => [FieldPart(points, holes), ...parts];
@@ -136,6 +151,9 @@ class FieldRecord {
 
   FieldRecord copy() => FieldRecord.fromJson(toJson());
 
+  /// Загонка, выделенная из поля.
+  bool get isStrip => parentId.isNotEmpty;
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
@@ -155,6 +173,7 @@ class FieldRecord {
         'hatch': hatch,
         'deletedAt': deletedAt?.toIso8601String(),
         'parts': parts.map((p) => p.toJson()).toList(),
+        if (parentId.isNotEmpty) 'parent': parentId,
         'created': created.toIso8601String(),
         'updated': updated.toIso8601String(),
         'points': points.map((p) => [p.latitude, p.longitude]).toList(),
@@ -170,7 +189,7 @@ class FieldRecord {
         season: (j['season'] ?? '') as String,
         archived: (j['archived'] ?? false) as bool,
         color: (j['color'] ?? 0xFFFFEB3B) as int,
-        photos: ((j['photos'] ?? []) as List).cast<String>(),
+        photos: List<String>.from((j['photos'] ?? []) as List),
         holes: ((j['holes'] ?? []) as List)
             .map((h) => (h as List)
                 .map((p) => LatLng((p[0] as num).toDouble(), (p[1] as num).toDouble()))
@@ -184,6 +203,7 @@ class FieldRecord {
         hatch: (j['hatch'] ?? 0) as int,
         deletedAt: j['deletedAt'] == null ? null : DateTime.parse(j['deletedAt'] as String),
         parts: ((j['parts'] ?? []) as List).map((e) => FieldPart.fromJson((e as Map).cast<String, dynamic>())).toList(),
+        parentId: (j['parent'] ?? '') as String,
         created: DateTime.parse(j['created'] as String),
         updated: j['updated'] == null ? null : DateTime.parse(j['updated'] as String),
         points: (j['points'] as List)
@@ -209,25 +229,61 @@ class FieldStore {
   /// Шифровать файл замеров (включается в Настройках → Защита).
   static bool encrypt = false;
 
+  // разобранный JSON в памяти: повторные загрузки без чтения и расшифровки файла
+  static List<dynamic>? _cache;
+  static Future<void> _queue = Future.value();
+
+  /// Записи в файл — строго по очереди (иначе одновременные сохранения затирают друг друга).
+  static Future<T> _serial<T>(Future<T> Function() job) {
+    final c = Completer<T>();
+    _queue = _queue.then((_) async {
+      try {
+        c.complete(await job());
+      } catch (e, st) {
+        c.completeError(e, st);
+      }
+    });
+    return c.future;
+  }
+
+  static Future<List<dynamic>?> _readFile(File f) async {
+    if (!await f.exists()) return null;
+    final raw = await Secure.decrypt(await f.readAsString());
+    return jsonDecode(raw) as List;
+  }
+
+  static Future<List<dynamic>> _raw() async {
+    if (_cache != null) return _cache!;
+    final f = await _file();
+    if (!await f.exists()) return _cache = [];
+    try {
+      return _cache = (await _readFile(f))!;
+    } catch (_) {
+      // файл повреждён: не затираем его, откладываем копию и берём предыдущую версию
+      try {
+        await f.copy('${f.path}.broken_${DateTime.now().millisecondsSinceEpoch}');
+      } catch (_) {}
+      try {
+        final b = await _readFile(File('${f.path}.bak'));
+        if (b != null) return _cache = b;
+      } catch (_) {}
+      return _cache = [];
+    }
+  }
+
   /// Все записи, включая корзину.
   static Future<List<FieldRecord>> loadAll() async {
-    final f = await _file();
-    if (!await f.exists()) return [];
-    try {
-      final raw = await Secure.decrypt(await f.readAsString());
-      final list = jsonDecode(raw) as List;
-      final all = list.map((e) => FieldRecord.fromJson(e as Map<String, dynamic>)).toList();
-      // автоочистка корзины старше 30 дней
-      final limit = DateTime.now().subtract(const Duration(days: 30));
-      final purge = all.where((e) => e.deletedAt != null && e.deletedAt!.isBefore(limit)).toList();
-      if (purge.isNotEmpty) {
-        all.removeWhere(purge.contains);
-        await saveAll(all);
-      }
-      return all;
-    } catch (_) {
-      return [];
+    final list = await _raw();
+    final all = <FieldRecord>[];
+    for (final e in list) {
+      try {
+        all.add(FieldRecord.fromJson((e as Map).cast<String, dynamic>()));
+      } catch (_) {} // одна испорченная запись не должна скрывать остальные
     }
+    // корзина старше 30 дней не показывается; из файла уйдёт при следующем сохранении
+    final limit = DateTime.now().subtract(const Duration(days: 30));
+    all.removeWhere((e) => e.deletedAt != null && e.deletedAt!.isBefore(limit));
+    return all;
   }
 
   /// Записи без корзины.
@@ -235,59 +291,70 @@ class FieldStore {
 
   static Future<List<FieldRecord>> trash() async => (await loadAll()).where((e) => e.deleted).toList();
 
-  static Future<void> saveAll(List<FieldRecord> items) async {
+  /// Запись файла: прежняя версия сохраняется как .bak, новая пишется через временный файл.
+  static Future<void> _write(List<FieldRecord> items) async {
     final f = await _file();
     final tmp = File('${f.path}.tmp');
     final json = jsonEncode(items.map((e) => e.toJson()).toList());
-    await tmp.writeAsString(encrypt ? await Secure.encrypt(json) : json);
-    if (await f.exists()) await f.delete();
+    await tmp.writeAsString(encrypt ? await Secure.encrypt(json) : json, flush: true);
+    if (await f.exists()) {
+      try {
+        await f.copy('${f.path}.bak');
+      } catch (_) {}
+      await f.delete();
+    }
     await tmp.rename(f.path);
+    // отдельная копия: записи в памяти не должны менять кэш задним числом
+    _cache = jsonDecode(json) as List;
   }
+
+  static Future<void> saveAll(List<FieldRecord> items) => _serial(() => _write(items));
+
+  /// Изменение списка «прочитать → изменить → записать» одним шагом очереди.
+  static Future<void> _modify(void Function(List<FieldRecord> all) change) => _serial(() async {
+        final all = await loadAll();
+        change(all);
+        await _write(all);
+      });
 
   /// Добавляет или обновляет запись (по id).
   static Future<void> upsert(FieldRecord r) => upsertAll([r]);
 
-  static Future<void> upsertAll(List<FieldRecord> rs) async {
-    final all = await loadAll();
-    for (final r in rs) {
-      final i = all.indexWhere((e) => e.id == r.id);
-      if (i >= 0) {
-        all[i] = r;
-      } else {
-        all.add(r);
-      }
-    }
-    await saveAll(all);
-  }
+  static Future<void> upsertAll(List<FieldRecord> rs) => _modify((all) {
+        final idx = {for (var i = 0; i < all.length; i++) all[i].id: i};
+        for (final r in rs) {
+          final i = idx[r.id];
+          if (i != null) {
+            all[i] = r;
+          } else {
+            idx[r.id] = all.length;
+            all.add(r);
+          }
+        }
+      });
 
   static Future<void> addAll(List<FieldRecord> rs) => upsertAll(rs);
 
   /// Удаление в корзину (хранится 30 дней).
   static Future<void> remove(String id) => removeAll({id});
 
-  static Future<void> removeAll(Set<String> ids) async {
-    final all = await loadAll();
-    final now = DateTime.now();
-    for (final e in all) {
-      if (ids.contains(e.id)) e.deletedAt = now;
-    }
-    await saveAll(all);
-  }
+  static Future<void> removeAll(Set<String> ids) => _modify((all) {
+        final now = DateTime.now();
+        for (final e in all) {
+          if (ids.contains(e.id)) e.deletedAt = now;
+        }
+      });
 
-  static Future<void> restore(Set<String> ids) async {
-    final all = await loadAll();
-    for (final e in all) {
-      if (ids.contains(e.id)) e.deletedAt = null;
-    }
-    await saveAll(all);
-  }
+  static Future<void> restore(Set<String> ids) => _modify((all) {
+        for (final e in all) {
+          if (ids.contains(e.id)) e.deletedAt = null;
+        }
+      });
 
   /// Удалить навсегда.
   static Future<void> purge(Set<String> ids) async {
-    final all = await loadAll();
-    final gone = all.where((e) => ids.contains(e.id)).toList();
-    all.removeWhere((e) => ids.contains(e.id));
-    await saveAll(all);
+    final gone = (await loadAll()).where((e) => ids.contains(e.id)).toList();
+    await _modify((all) => all.removeWhere((e) => ids.contains(e.id)));
     for (final g in gone) {
       for (final p in g.photos) {
         try {
@@ -411,7 +478,22 @@ class AppSettings {
   bool agroWeather = true;
   bool agroYield = true;
   bool agroCrop = true; // состояние посевов: фазы, влага, прогноз
+  bool agroEcon = true; // экономика полей
+  bool agroCalc = true; // калькулятор семян, удобрений, баковых смесей
+  bool agroFires = true; // пожары NASA FIRMS
   bool cadWatchAuto = true; // автопроверка кадастра раз в сутки
+  // внешние сервисы
+  bool weatherAlerts = true; // опасная погода по полям
+  bool fireAlerts = false; // пожары NASA FIRMS рядом с полями
+  double fireRadiusKm = 10;
+  int satSource = 0; // 0 — Planetary Computer (без ключа), 1 — Copernicus Data Space
+  String cdseClientId = ''; // секрет — в защищённом хранилище
+  String cloudUrl = 'https://webdav.yandex.ru';
+  String cloudLogin = ''; // пароль — в защищённом хранилище
+  String cloudFolder = 'ZamerPoley';
+  int cloudAutoDays = 0; // 0 — выкл, 1 — ежедневно, 7 — еженедельно
+  String cloudLast = ''; // время последней копии в облако
+  String currency = '₸';
   int ndviCloudMax = 40; // макс. облачность снимка, %
   // интерфейс
   bool cabMode = false; // режим «кабина»: крупные кнопки и точки
@@ -494,7 +576,21 @@ class AppSettings {
         'agroWeather': agroWeather,
         'agroYield': agroYield,
         'agroCrop': agroCrop,
+        'agroEcon': agroEcon,
+        'agroCalc': agroCalc,
+        'agroFires': agroFires,
         'cadWatchAuto': cadWatchAuto,
+        'weatherAlerts': weatherAlerts,
+        'fireAlerts': fireAlerts,
+        'fireRadiusKm': fireRadiusKm,
+        'satSource': satSource,
+        'cdseClientId': cdseClientId,
+        'cloudUrl': cloudUrl,
+        'cloudLogin': cloudLogin,
+        'cloudFolder': cloudFolder,
+        'cloudAutoDays': cloudAutoDays,
+        'cloudLast': cloudLast,
+        'currency': currency,
         'ndviCloudMax': ndviCloudMax,
         'cabMode': cabMode,
         'onboardingDone': onboardingDone,
@@ -594,7 +690,21 @@ class AppSettings {
     agroWeather = v('agroWeather', agroWeather);
     agroYield = v('agroYield', agroYield);
     agroCrop = v('agroCrop', agroCrop);
+    agroEcon = v('agroEcon', agroEcon);
+    agroCalc = v('agroCalc', agroCalc);
+    agroFires = v('agroFires', agroFires);
     cadWatchAuto = v('cadWatchAuto', cadWatchAuto);
+    weatherAlerts = v('weatherAlerts', weatherAlerts);
+    fireAlerts = v('fireAlerts', fireAlerts);
+    fireRadiusKm = ((j['fireRadiusKm'] ?? fireRadiusKm) as num).toDouble();
+    satSource = v('satSource', satSource);
+    cdseClientId = v('cdseClientId', cdseClientId);
+    cloudUrl = v('cloudUrl', cloudUrl);
+    cloudLogin = v('cloudLogin', cloudLogin);
+    cloudFolder = v('cloudFolder', cloudFolder);
+    cloudAutoDays = v('cloudAutoDays', cloudAutoDays);
+    cloudLast = v('cloudLast', cloudLast);
+    currency = v('currency', currency);
     ndviCloudMax = v('ndviCloudMax', ndviCloudMax);
     cabMode = v('cabMode', cabMode);
     onboardingDone = v('onboardingDone', onboardingDone);

@@ -1,7 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'app_bus.dart';
+import 'agro/fires.dart';
+import 'agro/weather_alerts.dart';
 import 'cadastre/cad_watch.dart';
+import 'data/cloud.dart';
 import 'data/secure.dart';
 import 'data/storage.dart';
 import 'fort/fort_service.dart';
@@ -28,6 +33,20 @@ Future<void> main() async {
   runApp(FieldMeasureApp(settings: settings, locked: locked));
   // контроль кадастра — в фоне, через 15 с после запуска
   Future.delayed(const Duration(seconds: 15), () => autoCheckCadastre(settings).catchError((_) {}));
+  // опасная погода, пожары, облачная копия — через 25 с после запуска и затем каждые 3 часа
+  Future<void> background() async {
+    try {
+      final fields = (await FieldStore.load())
+          .where((f) => f.type == MeasureType.area && !f.isStrip && !f.archived && f.season == settings.currentSeason)
+          .toList();
+      await checkWeatherAlerts(settings, fields).catchError((_) => 0);
+      await checkFires(settings, fields).catchError((_) => 0);
+    } catch (_) {}
+    await Cloud.autoBackup(settings);
+  }
+
+  Future.delayed(const Duration(seconds: 25), background);
+  Timer.periodic(const Duration(hours: 3), (_) => background());
 }
 
 class FieldMeasureApp extends StatefulWidget {

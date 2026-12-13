@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../ui/theme.dart';
+import '../ui/widgets.dart';
 
 /// Короткое обучение при первом запуске.
 class OnboardingScreen extends StatefulWidget {
@@ -44,7 +45,7 @@ const _pages = [
   ]),
 ];
 
-class _OnboardingScreenState extends State<OnboardingScreen> {
+class _OnboardingScreenState extends State<OnboardingScreen> with SafeSetState {
   final _pc = PageController();
   int _i = 0;
 

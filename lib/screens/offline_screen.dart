@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 
 import '../map/tiles.dart';
+import '../ui/widgets.dart';
 
 /// Скачивание видимого района карты для работы без интернета.
 class OfflineScreen extends StatefulWidget {
@@ -20,7 +21,7 @@ class OfflineScreen extends StatefulWidget {
   State<OfflineScreen> createState() => _OfflineScreenState();
 }
 
-class _OfflineScreenState extends State<OfflineScreen> {
+class _OfflineScreenState extends State<OfflineScreen> with SafeSetState {
   static const _maxTiles = 40000;
   late RangeValues _z;
   late final Map<LayerSpec, bool> _use;

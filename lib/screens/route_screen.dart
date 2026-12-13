@@ -24,7 +24,7 @@ class RouteScreen extends StatefulWidget {
   State<RouteScreen> createState() => _RouteScreenState();
 }
 
-class _RouteScreenState extends State<RouteScreen> {
+class _RouteScreenState extends State<RouteScreen> with SafeSetState {
   RoadRoute? _route;
   List<List<LatLng>> _roads = [];
   String? _msg;

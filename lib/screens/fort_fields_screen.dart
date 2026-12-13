@@ -33,7 +33,7 @@ class _VehicleWork {
   _VehicleWork(this.v, this.width, this.works, this.track);
 }
 
-class _FortFieldsScreenState extends State<FortFieldsScreen> {
+class _FortFieldsScreenState extends State<FortFieldsScreen> with SafeSetState {
   late DateTime _day = DateTime.now();
   bool _busy = false;
   String _status = '';

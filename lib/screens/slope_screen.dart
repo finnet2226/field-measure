@@ -30,7 +30,7 @@ class _Cell {
   _Cell(this.rect, this.slope, this.aspect, this.elev);
 }
 
-class _SlopeScreenState extends State<SlopeScreen> {
+class _SlopeScreenState extends State<SlopeScreen> with SafeSetState {
   FieldRecord? _f;
   List<_Cell> _cells = [];
   bool _busy = false;

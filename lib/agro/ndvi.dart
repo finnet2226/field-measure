@@ -16,6 +16,35 @@ const _data = 'https://planetarycomputer.microsoft.com/api/data/v1';
 const _coll = 'sentinel-2-l2a';
 const ndviExpr = '(B08-B04)/(B08+B04)';
 
+/// Вегетационные индексы.
+enum IndexKind { ndvi, ndre, ndmi }
+
+extension IndexKindInfo on IndexKind {
+  String get title => switch (this) {
+        IndexKind.ndvi => 'NDVI',
+        IndexKind.ndre => 'NDRE',
+        IndexKind.ndmi => 'NDMI',
+      };
+  String get hint => switch (this) {
+        IndexKind.ndvi => 'густота и развитие посевов',
+        IndexKind.ndre => 'обеспеченность азотом и хлорофилл (точнее NDVI на густых посевах)',
+        IndexKind.ndmi => 'влага в листьях — засуха и водный стресс',
+      };
+  String get expr => switch (this) {
+        IndexKind.ndvi => ndviExpr,
+        IndexKind.ndre => '(B08-B05)/(B08+B05)',
+        IndexKind.ndmi => '(B08-B11)/(B08+B11)',
+      };
+  (double, double) get range => switch (this) {
+        IndexKind.ndvi => (0.0, 0.9),
+        IndexKind.ndre => (0.0, 0.6),
+        IndexKind.ndmi => (-0.3, 0.5),
+      };
+}
+
+/// Ключ кэша ряда: NDVI хранится под id поля (для прогноза урожая), остальные — с суффиксом.
+String seriesKey(FieldRecord f, IndexKind k) => k == IndexKind.ndvi ? f.id : '${f.id}|${k.name}';
+
 class Scene {
   final String id;
   final DateTime date;
@@ -174,12 +203,12 @@ Future<double> fieldCloud(FieldRecord f, Scene s) async {
   return -1; // неизвестно
 }
 
-/// NDVI поля на снимке: среднее, мин/макс и 10/90 перцентили.
-Future<NdviPoint> fieldNdvi(FieldRecord f, Scene s) async {
+/// Индекс поля на снимке: среднее, мин/макс и 10/90 перцентили.
+Future<NdviPoint> fieldNdvi(FieldRecord f, Scene s, [IndexKind k = IndexKind.ndvi]) async {
   final u = Uri.parse('$_data/item/statistics').replace(queryParameters: {
     'collection': _coll,
     'item': s.id,
-    'expression': ndviExpr,
+    'expression': k.expr,
     'asset_as_band': 'true',
     'nodata': '0',
     'max_size': '1024',
@@ -202,42 +231,43 @@ Future<NdviPoint> fieldNdvi(FieldRecord f, Scene s) async {
 
 /// Ряд NDVI за сезон (кэшируется в agro.json). [onProgress] — (готово, всего).
 Future<List<NdviPoint>> seasonSeries(FieldRecord f, DateTime from, DateTime to,
-    {int cloudMax = 40, void Function(int, int)? onProgress}) async {
+    {int cloudMax = 40, void Function(int, int)? onProgress, IndexKind index = IndexKind.ndvi}) async {
   final agro = await AgroStore.load();
+  final key = seriesKey(f, index);
   final sig = fieldSig(f);
-  if (agro.ndviSig[f.id] != sig) {
-    agro.ndvi[f.id] = [];
-    agro.ndviSig[f.id] = sig;
+  if (agro.ndviSig[key] != sig) {
+    agro.ndvi[key] = [];
+    agro.ndviSig[key] = sig;
   }
-  final cached = {for (final p in agro.ndvi[f.id] ?? <NdviPoint>[]) p.item: p};
+  final cached = {for (final p in agro.ndvi[key] ?? <NdviPoint>[]) p.item: p};
   final scenes = await searchScenes(f, from, to, cloudMax: cloudMax);
   final todo = scenes.where((s) => !cached.containsKey(s.id)).toList();
   var done = 0;
   onProgress?.call(0, todo.length);
   for (final s in todo) {
     try {
-      final p = await fieldNdvi(f, s);
+      final p = await fieldNdvi(f, s, index);
       if (!p.mean.isNaN) cached[s.id] = p;
     } catch (_) {}
     done++;
     onProgress?.call(done, todo.length);
     if (done % 5 == 0) {
-      agro.ndvi[f.id] = cached.values.toList()..sort((a, b) => a.date.compareTo(b.date));
+      agro.ndvi[key] = cached.values.toList()..sort((a, b) => a.date.compareTo(b.date));
       await AgroStore.save(agro);
     }
   }
   final list = cached.values.where((p) => !p.date.isBefore(from) && !p.date.isAfter(to)).toList()
     ..sort((a, b) => a.date.compareTo(b.date));
-  agro.ndvi[f.id] = cached.values.toList()..sort((a, b) => a.date.compareTo(b.date));
+  agro.ndvi[key] = cached.values.toList()..sort((a, b) => a.date.compareTo(b.date));
   await AgroStore.save(agro);
   return list;
 }
 
-/// Плитки NDVI для карты (цвета: красный — слабо, зелёный — сильно).
-String ndviTileUrl(String item) =>
+/// Плитки индекса для карты (цвета: красный — слабо, зелёный — сильно).
+String ndviTileUrl(String item, [IndexKind k = IndexKind.ndvi]) =>
     '$_data/item/tiles/WebMercatorQuad/{z}/{x}/{y}@1x?collection=$_coll&item=$item'
-    '&expression=${Uri.encodeQueryComponent(ndviExpr)}&asset_as_band=true&nodata=0'
-    '&rescale=0,0.9&colormap_name=rdylgn';
+    '&expression=${Uri.encodeQueryComponent(k.expr)}&asset_as_band=true&nodata=0'
+    '&rescale=${k.range.$1},${k.range.$2}&colormap_name=${k == IndexKind.ndmi ? 'rdylbu' : 'rdylgn'}';
 
 /// Плитки в естественных цветах.
 String rgbTileUrl(String item) =>
@@ -410,3 +440,85 @@ Future<MultiYear> multiYearRaster(FieldRecord f, List<int> years,
     valid == 0 ? 0 : unstable / valid * 100,
   );
 }
+
+
+// ---------------- общие функции Planetary Computer для других спутников ----------------
+
+/// Поиск сцен любой коллекции над полем.
+Future<List<Scene>> searchCollection(FieldRecord f, String collection, DateTime from, DateTime to,
+    {Map<String, dynamic>? query, int maxPages = 4}) async {
+  final bb = fieldBbox(f);
+  final out = <Scene>[];
+  String? next;
+  Map<String, dynamic> body = {
+    'collections': [collection],
+    'bbox': bb,
+    'datetime': '${from.toUtc().toIso8601String().split('.').first}Z/${to.toUtc().toIso8601String().split('.').first}Z',
+    if (query != null) 'query': query,
+    'sortby': [
+      {'field': 'datetime', 'direction': 'asc'}
+    ],
+    'limit': 200,
+  };
+  for (var page = 0; page < maxPages; page++) {
+    final j = await _postJson(Uri.parse(next ?? _stac), body) as Map<String, dynamic>;
+    for (final ft in (j['features'] as List? ?? []).whereType<Map>()) {
+      final p = (ft['properties'] as Map?) ?? {};
+      final d = DateTime.tryParse('${p['datetime']}');
+      final b = (ft['bbox'] as List?)?.map((e) => (e as num).toDouble()).toList();
+      if (d == null || b == null || b.length < 4) continue;
+      out.add(Scene('${ft['id']}', d.toLocal(), ((p['eo:cloud_cover'] ?? 0) as num).toDouble(), b));
+    }
+    final link = (j['links'] as List? ?? []).whereType<Map>().where((l) => l['rel'] == 'next').firstOrNull;
+    if (link == null) break;
+    next = '${link['href']}';
+    final lb = link['body'];
+    if (lb is Map) body = lb.cast<String, dynamic>();
+  }
+  return out;
+}
+
+/// Статистика выражения по полю для сцены любой коллекции. Возвращает все полосы ответа.
+Future<List<Map<String, dynamic>>> fieldStats(FieldRecord f, String collection, String item, String expression,
+    {String? nodata}) async {
+  final u = Uri.parse('$_data/item/statistics').replace(queryParameters: {
+    'collection': collection,
+    'item': item,
+    'expression': expression,
+    'asset_as_band': 'true',
+    if (nodata != null) 'nodata': nodata,
+    'max_size': '1024',
+  });
+  final j = await _postJson(u, _feature(f));
+  final out = <Map<String, dynamic>>[];
+  void walk(dynamic x) {
+    if (x is Map) {
+      final st = x['statistics'];
+      if (st is Map) {
+        for (final v in st.values) {
+          if (v is Map) out.add(v.cast<String, dynamic>());
+        }
+        return;
+      }
+      if (x['properties'] is Map) return walk(x['properties']);
+      if (x['features'] is List && (x['features'] as List).isNotEmpty) return walk((x['features'] as List).first);
+      if (x.isNotEmpty && x.values.first is Map && (x.values.first as Map).containsKey('mean')) {
+        for (final v in x.values) {
+          if (v is Map) out.add(v.cast<String, dynamic>());
+        }
+      }
+    }
+  }
+
+  walk(j);
+  return out;
+}
+
+/// Плитки любой коллекции с выражением.
+String exprTileUrl(String collection, String item, String expression, double lo, double hi, String colormap,
+        {String? nodata}) =>
+    '$_data/item/tiles/WebMercatorQuad/{z}/{x}/{y}@1x?collection=$collection&item=$item'
+    '&expression=${Uri.encodeQueryComponent(expression)}&asset_as_band=true'
+    '${nodata == null ? '' : '&nodata=$nodata'}&rescale=$lo,$hi&colormap_name=$colormap';
+
+double statNum(Map<String, dynamic> m, String k) => m[k] is num ? (m[k] as num).toDouble() : double.nan;

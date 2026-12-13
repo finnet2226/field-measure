@@ -1,11 +1,14 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart' hide Path;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../agro/agro_store.dart';
+import '../../agro/cdse.dart';
 import '../../agro/ndvi.dart';
 import '../../agro/zones.dart';
 import '../../data/storage.dart';
@@ -22,7 +25,7 @@ class NdviFieldsScreen extends StatefulWidget {
   State<NdviFieldsScreen> createState() => _NdviFieldsScreenState();
 }
 
-class _NdviFieldsScreenState extends State<NdviFieldsScreen> {
+class _NdviFieldsScreenState extends State<NdviFieldsScreen> with SafeSetState {
   List<FieldRecord> _fields = [];
   AgroData? _d;
 
@@ -125,12 +128,16 @@ class NdviScreen extends StatefulWidget {
   State<NdviScreen> createState() => _NdviScreenState();
 }
 
-class _NdviScreenState extends State<NdviScreen> {
+class _NdviScreenState extends State<NdviScreen> with SafeSetState {
   List<NdviPoint> _series = [];
   int? _sel;
   bool _busy = false;
   String _status = '';
   bool _showRgb = false;
+  IndexKind _idx = IndexKind.ndvi;
+  bool _cdse = false; // источник — Copernicus Data Space
+  Uint8List? _cdseImg;
+  String _cdseImgKey = '';
   bool _showCloudy = false;
   // зоны
   ZoneMap? _zones;
@@ -150,16 +157,48 @@ class _NdviScreenState extends State<NdviScreen> {
   @override
   void initState() {
     super.initState();
-    AgroStore.load().then((d) {
-      if (!mounted) return;
-      final cached = d.ndviSig[f.id] == fieldSig(f) ? (d.ndvi[f.id] ?? []) : <NdviPoint>[];
-      setState(() {
-        _series = [...cached]..sort((a, b) => a.date.compareTo(b.date));
-        final v = _visible;
-        _sel = v.isEmpty ? null : v.length - 1;
-      });
-      if (cached.isEmpty) _refresh();
+    _init();
+  }
+
+  Future<void> _init() async {
+    _cdse = widget.settings.satSource == 1 && await Cdse.configured(widget.settings);
+    await _loadCached();
+  }
+
+  /// Ряд выбранного индекса из кэша; если пусто — загрузка.
+  Future<void> _loadCached() async {
+    final d = await AgroStore.load();
+    if (!mounted) return;
+    final key = seriesKey(f, _idx);
+    final all = d.ndviSig[key] == fieldSig(f) ? (d.ndvi[key] ?? <NdviPoint>[]) : <NdviPoint>[];
+    // показываем точки только выбранного источника
+    final cached = all.where((p) => p.item.startsWith('cdse:') == _cdse).toList();
+    setState(() {
+      _series = [...cached]..sort((a, b) => a.date.compareTo(b.date));
+      final v = _visible;
+      _sel = v.isEmpty ? null : v.length - 1;
+      _zones = null;
+      _my = null;
     });
+    if (cached.isEmpty) _refresh();
+    _loadCdseImage();
+  }
+
+  Future<void> _loadCdseImage() async {
+    final c = _cur;
+    if (!_cdse || c == null || !c.item.startsWith('cdse:')) return;
+    final key = '${c.item}|${_idx.name}';
+    if (key == _cdseImgKey && _cdseImg != null) return;
+    setState(() {
+      _cdseImg = null;
+      _cdseImgKey = key;
+    });
+    try {
+      final b = await Cdse.s2Image(widget.settings, f, c.date, _idx);
+      if (mounted && _cdseImgKey == key) setState(() => _cdseImg = b);
+    } catch (e) {
+      if (mounted) setState(() => _status = 'Снимок Copernicus: $e');
+    }
   }
 
   (DateTime, DateTime) _period() {
@@ -178,9 +217,11 @@ class _NdviScreenState extends State<NdviScreen> {
     });
     try {
       final (from, to) = _period();
-      final s = await seasonSeries(f, from, to, cloudMax: widget.settings.ndviCloudMax, onProgress: (d, n) {
-        if (mounted) setState(() => _status = n == 0 ? 'Новых снимков нет' : 'Обработка снимков: $d из $n');
-      });
+      final s = _cdse
+          ? await Cdse.s2SeasonCached(widget.settings, f, from, to, _idx)
+          : await seasonSeries(f, from, to, cloudMax: widget.settings.ndviCloudMax, index: _idx, onProgress: (d, n) {
+              if (mounted) setState(() => _status = n == 0 ? 'Новых снимков нет' : 'Обработка снимков: $d из $n');
+            });
       if (!mounted) return;
       setState(() {
         _series = s;
@@ -189,6 +230,7 @@ class _NdviScreenState extends State<NdviScreen> {
         _zones = null;
         _status = s.isEmpty ? 'За сезон нет снимков с облачностью ниже ${widget.settings.ndviCloudMax}%' : '';
       });
+      _loadCdseImage();
     } catch (e) {
       if (mounted) setState(() => _status = 'Ошибка: $e');
     } finally {
@@ -210,7 +252,14 @@ class _NdviScreenState extends State<NdviScreen> {
       _status = 'Загрузка растра NDVI…';
     });
     try {
-      final r = await fieldRaster(f, Scene(p.item, p.date, 0, fieldBbox(f)));
+      var item = p.item;
+      if (item.startsWith('cdse:')) {
+        final day = DateTime(p.date.year, p.date.month, p.date.day);
+        final sc = await searchScenes(f, day, day.add(const Duration(days: 1)), cloudMax: 100);
+        if (sc.isEmpty) throw NdviError('Для зонирования нужен тот же снимок в Planetary Computer — не найден');
+        item = sc.first.id;
+      }
+      final r = await fieldRaster(f, Scene(item, p.date, 0, fieldBbox(f)));
       final z = buildZones(r, _k);
       if (mounted) {
         setState(() {
@@ -285,18 +334,41 @@ class _NdviScreenState extends State<NdviScreen> {
       body: ListView(padding: const EdgeInsets.all(12), children: [
         if (_busy) const LinearProgressIndicator(),
         if (_status.isNotEmpty) Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Text(_status)),
+        Wrap(spacing: 6, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+          for (final k in IndexKind.values)
+            ChoiceChip(
+              label: Text(k.title),
+              selected: _idx == k,
+              onSelected: _busy
+                  ? null
+                  : (_) {
+                      _idx = k;
+                      _loadCached();
+                    },
+            ),
+          Text(_cdse ? 'Copernicus' : 'Planetary Computer', style: TextStyle(color: Agro.of(context).muted, fontSize: 12)),
+        ]),
+        Text(_idx.hint, style: TextStyle(color: Agro.of(context).muted, fontSize: 12)),
+        const SizedBox(height: 6),
         MiniMap(
-          key: ValueKey('${cur?.item}_${_showRgb}_${z?.k}'),
+          key: ValueKey('${cur?.item}_${_showRgb}_${z?.k}_${_idx.name}_${_cdseImg?.length}'),
           settings: widget.settings,
           fit: pts,
           height: 300,
           layers: [
-            if (cur != null && z == null)
+            if (cur != null && z == null && !cur.item.startsWith('cdse:'))
               TileLayer(
-                urlTemplate: _showRgb ? rgbTileUrl(cur.item) : ndviTileUrl(cur.item),
+                urlTemplate: _showRgb ? rgbTileUrl(cur.item) : ndviTileUrl(cur.item, _idx),
                 userAgentPackageName: 'kz.fieldmeasure.field_measure',
                 maxNativeZoom: 16,
               ),
+            if (cur != null && z == null && cur.item.startsWith('cdse:') && _cdseImg != null)
+              OverlayImageLayer(overlayImages: [
+                OverlayImage(
+                  bounds: LatLngBounds(LatLng(fieldBbox(f)[1], fieldBbox(f)[0]), LatLng(fieldBbox(f)[3], fieldBbox(f)[2])),
+                  imageProvider: MemoryImage(_cdseImg!),
+                ),
+              ]),
             if (z != null) _ZoneLayer(z),
             fieldOutline(f),
           ],
@@ -305,10 +377,12 @@ class _NdviScreenState extends State<NdviScreen> {
         if (cur != null)
           Row(children: [
             Expanded(
-              child: Text('${dmy(cur.date)} · NDVI ${cur.mean.toStringAsFixed(2)} — ${ndviMeaning(cur.mean)}',
+              child: Text(
+                  '${dmy(cur.date)} · ${_idx.title} ${cur.mean.toStringAsFixed(2)}'
+                  '${_idx == IndexKind.ndvi ? ' — ${ndviMeaning(cur.mean)}' : ''}',
                   style: const TextStyle(fontWeight: FontWeight.w700)),
             ),
-            if (z == null)
+            if (z == null && !cur.item.startsWith('cdse:'))
               TextButton(
                 onPressed: () => setState(() => _showRgb = !_showRgb),
                 child: Text(_showRgb ? 'NDVI' : 'Фото'),
@@ -343,13 +417,16 @@ class _NdviScreenState extends State<NdviScreen> {
               : Column(children: [
                   LineChart(
                     points: [for (final p in v) (p.date, p.mean)],
-                    minY: 0,
-                    maxY: 1,
+                    minY: _idx == IndexKind.ndmi ? -0.4 : 0,
+                    maxY: _idx == IndexKind.ndvi ? 1 : 0.7,
                     selected: _sel,
-                    onTap: (i) => setState(() {
-                      _sel = i;
-                      _zones = null;
-                    }),
+                    onTap: (i) {
+                      setState(() {
+                        _sel = i;
+                        _zones = null;
+                      });
+                      _loadCdseImage();
+                    },
                   ),
                   Text('Нажмите на точку графика, чтобы открыть снимок этой даты', style: TextStyle(color: a.muted, fontSize: 12)),
                   _trend(v),

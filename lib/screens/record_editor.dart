@@ -20,6 +20,8 @@ import 'agro/ndvi_screen.dart';
 import 'agro/weather_screen.dart';
 import 'agro/yield_screen.dart';
 import 'navigate_screen.dart';
+import 'agro/sat_more_screen.dart';
+import 'passport_action.dart';
 import 'route_screen.dart';
 import 'slope_screen.dart';
 
@@ -41,7 +43,7 @@ class RecordEditor extends StatefulWidget {
   State<RecordEditor> createState() => _RecordEditorState();
 }
 
-class _RecordEditorState extends State<RecordEditor> {
+class _RecordEditorState extends State<RecordEditor> with SafeSetState {
   late final FieldRecord r = widget.record.copy();
   late final _name = TextEditingController(text: r.name);
   late final _group = TextEditingController(text: r.group);
@@ -168,18 +170,42 @@ class _RecordEditorState extends State<RecordEditor> {
       return;
     }
     _apply();
+    // прежние загонки этого поля (и старые, созданные до привязки к полю — по имени)
+    final old = (await FieldStore.load())
+        .where((e) =>
+            e.id != r.id &&
+            (e.parentId == r.id || (e.parentId.isEmpty && e.season == r.season && e.name.startsWith('${r.name} — загонка '))))
+        .toList();
+    if (old.isNotEmpty) {
+      if (!mounted) return;
+      final rep = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('У поля уже есть загонки'),
+          content: Text('Сейчас загонок: ${old.length}. Заменить их новыми (${strips.length})? '
+              'Прежние попадут в корзину.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Заменить')),
+          ],
+        ),
+      );
+      if (rep != true) return;
+      await FieldStore.removeAll(old.map((e) => e.id).toSet());
+    }
     final now = DateTime.now();
-    final group = r.group.isEmpty ? r.name : r.group;
     final recs = <FieldRecord>[
       for (var i = 0; i < strips.length; i++)
         FieldRecord(
-          id: FieldStore.newId(),
+          id: '${FieldStore.newId()}$i',
           name: '${r.name} — загонка ${i + 1}',
           type: MeasureType.area,
           points: strips[i],
           created: now,
-          group: group,
+          group: r.group,
           season: r.season,
+          crop: r.crop,
+          parentId: r.id,
           color: i.isEven ? 0xFF4CAF50 : 0xFFFF9800,
           note: 'Загонка ${i + 1} из ${strips.length}, ширина ${w.toStringAsFixed(1)} м, '
               'направление ${b.toStringAsFixed(0)}°',
@@ -188,8 +214,8 @@ class _RecordEditorState extends State<RecordEditor> {
     await FieldStore.addAll(recs);
     AppBus.changed();
     final total = recs.fold<double>(0, (a, e) => a + Measure.area(e.points));
-    _toast('Создано ${recs.length} загонок в группе «$group», '
-        'сумма ${fmtArea(total, widget.settings.areaUnit)}');
+    _toast('Создано ${recs.length} загонок поля «${r.name}», '
+        'сумма ${fmtArea(total, widget.settings.areaUnit)}. Они в списке замеров под этим полем.');
   }
 
   Future<void> _headland() async {
@@ -356,6 +382,12 @@ class _RecordEditorState extends State<RecordEditor> {
             ),
           if (r.type == MeasureType.area && !widget.isNew)
             OutlinedButton.icon(
+              icon: const Icon(Icons.picture_as_pdf),
+              label: const Text('Паспорт PDF'),
+              onPressed: () => passportAction(context, r, s),
+            ),
+          if (r.type == MeasureType.area && !widget.isNew)
+            OutlinedButton.icon(
               icon: const Icon(Icons.alt_route),
               label: const Text('Маршрут по дорогам'),
               onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => RouteScreen(settings: s, field: r))),
@@ -392,6 +424,13 @@ class _RecordEditorState extends State<RecordEditor> {
                 label: const Text('NDVI'),
                 onPressed: () => Navigator.push(
                     context, MaterialPageRoute(builder: (_) => NdviScreen(settings: s, field: widget.record))),
+              ),
+            if (s.agroNdvi)
+              OutlinedButton.icon(
+                icon: const Icon(Icons.radar),
+                label: const Text('Тепло · снег · радар'),
+                onPressed: () => Navigator.push(
+                    context, MaterialPageRoute(builder: (_) => SatMoreScreen(settings: s, field: widget.record))),
               ),
             if (s.agroWeather)
               OutlinedButton.icon(

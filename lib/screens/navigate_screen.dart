@@ -9,6 +9,7 @@ import '../data/units.dart';
 import '../geo/compass.dart';
 import '../geo/coords.dart';
 import '../gps/position.dart';
+import '../ui/widgets.dart';
 
 /// Компас и навигация к точке (метке, углу или центру поля).
 class NavigateScreen extends StatefulWidget {
@@ -22,7 +23,7 @@ class NavigateScreen extends StatefulWidget {
   State<NavigateScreen> createState() => _NavigateScreenState();
 }
 
-class _NavigateScreenState extends State<NavigateScreen> {
+class _NavigateScreenState extends State<NavigateScreen> with SafeSetState {
   final _compass = CompassService();
   StreamSubscription<double>? _cSub;
   StreamSubscription<GpsFix>? _gSub;

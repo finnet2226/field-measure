@@ -20,7 +20,7 @@ class FieldsScreen extends StatefulWidget {
   State<FieldsScreen> createState() => _FieldsScreenState();
 }
 
-class _FieldsScreenState extends State<FieldsScreen> {
+class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
   List<FieldRecord> _all = [];
   bool _loading = true;
   String _query = '';
@@ -31,6 +31,25 @@ class _FieldsScreenState extends State<FieldsScreen> {
   bool _grouped = true;
   final Set<String> _sel = {};
   final Set<String> _collapsed = {};
+  final Set<String> _openStrips = {}; // поля с раскрытым списком загонок
+  Map<String, List<FieldRecord>> _kids = {};
+  List<FieldRecord>? _kidsOf;
+
+  /// Загонки по id поля (пересчёт только при смене списка записей).
+  Map<String, List<FieldRecord>> get _strips {
+    if (!identical(_kidsOf, _all)) {
+      final m = <String, List<FieldRecord>>{};
+      for (final e in _all) {
+        if (e.isStrip) m.putIfAbsent(e.parentId, () => []).add(e);
+      }
+      for (final l in m.values) {
+        l.sort((a, b) => _stripNo(a).compareTo(_stripNo(b)));
+      }
+      _kids = m;
+      _kidsOf = _all;
+    }
+    return _kids;
+  }
 
   AppSettings get s => widget.settings;
 
@@ -67,7 +86,10 @@ class _FieldsScreenState extends State<FieldsScreen> {
 
   List<FieldRecord> get _visible {
     final q = _query.toLowerCase();
+    final ids = _all.map((e) => e.id).toSet();
     final list = _all.where((f) {
+      // загонки показываются под своим полем, а не отдельно
+      if (f.isStrip && ids.contains(f.parentId)) return false;
       if (f.archived != _archive) return false;
       if (_season != null && f.season != _season) return false;
       if (_typeFilter != null && f.type != _typeFilter) return false;
@@ -164,8 +186,13 @@ class _FieldsScreenState extends State<FieldsScreen> {
   }
 
   Future<void> _bulk(String action) async {
-    final list = _selected;
-    if (list.isEmpty) return;
+    final sel = _selected;
+    if (sel.isEmpty) return;
+    // действия над полем касаются и его загонок (кроме объединения и экспорта)
+    final selIds = sel.map((e) => e.id).toSet();
+    final list = const {'merge', 'export', 'show', 'copy'}.contains(action)
+        ? sel
+        : [...sel, ..._all.where((e) => e.isStrip && selIds.contains(e.parentId) && !selIds.contains(e.id))];
     switch (action) {
       case 'group':
         final g = await _askText('Переместить в группу', 'Группа (пусто — без группы)', _groups);
@@ -425,6 +452,38 @@ class _FieldsScreenState extends State<FieldsScreen> {
     );
   }
 
+  /// Поле и под ним — раскрывающийся список его загонок.
+  List<Widget> _withStrips(FieldRecord f) {
+    final kids = (_strips[f.id] ?? const <FieldRecord>[]).where((e) => e.archived == f.archived).toList();
+    if (kids.isEmpty) return [_tile(f)];
+    final open = _openStrips.contains(f.id);
+    final sum = kids.fold<double>(0, (a, e) => a + e.area);
+    return [
+      _tile(f),
+      Padding(
+        padding: const EdgeInsets.only(left: 40),
+        child: ListTile(
+          dense: true,
+          leading: const Icon(Icons.view_column, size: 20),
+          title: Text('Загонки: ${kids.length} · ${fmtArea(sum, s.areaUnit)}'),
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+            IconButton(
+              tooltip: 'Показать загонки на карте',
+              icon: const Icon(Icons.map_outlined, size: 20),
+              onPressed: () => AppBus.showOnMap(FieldAction(kids)),
+            ),
+            Icon(open ? Icons.expand_less : Icons.expand_more),
+          ]),
+          onTap: () => setState(() => open ? _openStrips.remove(f.id) : _openStrips.add(f.id)),
+        ),
+      ),
+      if (open)
+        for (final k in kids) Padding(padding: const EdgeInsets.only(left: 40), child: _tile(k)),
+    ];
+  }
+
+  int _stripNo(FieldRecord r) => int.tryParse(RegExp(r'(\d+)\s*$').firstMatch(r.name)?.group(1) ?? '') ?? 0;
+
   List<Widget> _groupedList(List<FieldRecord> vis) {
     final map = <String, List<FieldRecord>>{};
     for (final f in vis) {
@@ -459,7 +518,7 @@ class _FieldsScreenState extends State<FieldsScreen> {
           ),
         ),
       ));
-      if (open) out.addAll(items.map(_tile));
+      if (open) out.addAll(items.expand(_withStrips));
     }
     return out;
   }
@@ -622,7 +681,7 @@ class _FieldsScreenState extends State<FieldsScreen> {
                 Expanded(
                   child: vis.isEmpty
                       ? Center(child: Text(_archive ? 'Архив пуст' : 'Нет замеров'))
-                      : ListView(children: _grouped ? _groupedList(vis) : vis.map(_tile).toList()),
+                      : ListView(children: _grouped ? _groupedList(vis) : vis.expand(_withStrips).toList()),
                 ),
               ])),
       ),

@@ -27,7 +27,7 @@ class FortTimeScreen extends StatefulWidget {
   State<FortTimeScreen> createState() => _FortTimeScreenState();
 }
 
-class _FortTimeScreenState extends State<FortTimeScreen> {
+class _FortTimeScreenState extends State<FortTimeScreen> with SafeSetState {
   late DateTimeRange _range = () {
     final n = DateTime.now();
     final d = DateTime(n.year, n.month, n.day);

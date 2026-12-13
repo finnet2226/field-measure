@@ -124,7 +124,7 @@ class FortService {
   Future<List<FieldRecord>> _seasonFields() async {
     if (_fields == null || DateTime.now().difference(_fieldsAt).inMinutes >= 5) {
       _fields = (await FieldStore.load())
-          .where((f) => f.type == MeasureType.area && !f.archived && f.season == settings.currentSeason)
+          .where((f) => f.type == MeasureType.area && !f.isStrip && !f.archived && f.season == settings.currentSeason)
           .toList();
       _fieldsAt = DateTime.now();
     }

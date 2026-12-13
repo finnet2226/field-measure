@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -206,6 +207,13 @@ class AgroData {
   Map<String, Map<String, dynamic>> cadWatch = {}; // fieldId → снимок кадастрового участка
   List<Map<String, dynamic>> cadEvents = []; // история изменений кадастра
   Map<String, String> operators = {}; // id техники Fort → механизатор
+  // экономика
+  Map<String, double> prices = {}; // препарат/материал → цена за единицу (кг или л)
+  Map<String, double> cropPrices = {}; // культура → цена за тонну
+  Map<String, double> opCosts = {}; // вид работы (WorkKind.name) → стоимость работы за га
+  double leasePerHa = 0; // аренда за га в год
+  Map<String, List<Map<String, dynamic>>> extraCosts = {}; // fieldId → прочие затраты [{name, sum}]
+  List<String> seenAlerts = []; // уже показанные предупреждения (погода, пожары)
 
   Map<String, dynamic> toJson() => {
         'version': 1,
@@ -218,6 +226,12 @@ class AgroData {
         'cadWatch': cadWatch,
         'cadEvents': cadEvents,
         'operators': operators,
+        'prices': prices,
+        'cropPrices': cropPrices,
+        'opCosts': opCosts,
+        'leasePerHa': leasePerHa,
+        'extraCosts': extraCosts,
+        'seenAlerts': seenAlerts,
       };
 
   static AgroData fromJson(Map<String, dynamic> j) {
@@ -266,6 +280,21 @@ class AgroData {
     if (ce is List) d.cadEvents = ce.whereType<Map>().map((e) => e.cast<String, dynamic>()).toList();
     final op = j['operators'];
     if (op is Map) d.operators = {for (final e in op.entries) '${e.key}': '${e.value}'};
+    Map<String, double> md(dynamic x) =>
+        x is Map ? {for (final e in x.entries) if (e.value is num) '${e.key}': (e.value as num).toDouble()} : {};
+    d.prices = md(j['prices']);
+    d.cropPrices = md(j['cropPrices']);
+    d.opCosts = md(j['opCosts']);
+    d.leasePerHa = ((j['leasePerHa'] ?? 0) as num).toDouble();
+    final ec = j['extraCosts'];
+    if (ec is Map) {
+      d.extraCosts = {
+        for (final e in ec.entries)
+          if (e.value is List) '${e.key}': (e.value as List).whereType<Map>().map((x) => x.cast<String, dynamic>()).toList()
+      };
+    }
+    final sa = j['seenAlerts'];
+    if (sa is List) d.seenAlerts = sa.map((e) => '$e').toList();
     return d;
   }
 
@@ -286,28 +315,59 @@ class AgroStore {
     return File('${dir.path}${Platform.pathSeparator}agro.json');
   }
 
+  static Future<AgroData>? _loading;
+  static Future<void> _queue = Future.value();
+
+  static Future<AgroData> _read(File f) async =>
+      AgroData.fromJson(jsonDecode(await Secure.decrypt(await f.readAsString())) as Map<String, dynamic>);
+
   static Future<AgroData> load() async {
     if (_cache != null) return _cache!;
-    final f = await _file();
-    if (!await f.exists()) return _cache = AgroData();
-    try {
-      final raw = await Secure.decrypt(await f.readAsString());
-      return _cache = AgroData.fromJson(jsonDecode(raw) as Map<String, dynamic>);
-    } catch (_) {
-      return _cache = AgroData();
-    }
+    // одновременные первые вызовы получают один и тот же объект
+    return _loading ??= () async {
+      final f = await _file();
+      if (!await f.exists()) return _cache = AgroData();
+      try {
+        return _cache = await _read(f);
+      } catch (_) {
+        // повреждённый файл не затираем: откладываем копию и берём предыдущую версию
+        try {
+          await f.copy('${f.path}.broken_${DateTime.now().millisecondsSinceEpoch}');
+        } catch (_) {}
+        try {
+          final b = File('${f.path}.bak');
+          if (await b.exists()) return _cache = await _read(b);
+        } catch (_) {}
+        return _cache = AgroData();
+      }
+    }();
   }
 
-  static Future<void> save([AgroData? d]) async {
-    final data = d ?? await load();
-    _cache = data;
-    final f = await _file();
-    final tmp = File('${f.path}.tmp');
-    final json = jsonEncode(data.toJson());
-    await tmp.writeAsString(FieldStore.encrypt ? await Secure.encrypt(json) : json);
-    if (await f.exists()) await f.delete();
-    await tmp.rename(f.path);
-    changed.value++;
+  /// Сохранение строго по очереди; прежняя версия файла остаётся как .bak.
+  static Future<void> save([AgroData? d]) {
+    final c = Completer<void>();
+    _queue = _queue.then((_) async {
+      try {
+        final data = d ?? await load();
+        _cache = data;
+        final f = await _file();
+        final tmp = File('${f.path}.tmp');
+        final json = jsonEncode(data.toJson());
+        await tmp.writeAsString(FieldStore.encrypt ? await Secure.encrypt(json) : json, flush: true);
+        if (await f.exists()) {
+          try {
+            await f.copy('${f.path}.bak');
+          } catch (_) {}
+          await f.delete();
+        }
+        await tmp.rename(f.path);
+        changed.value++;
+        c.complete();
+      } catch (e, st) {
+        c.completeError(e, st);
+      }
+    });
+    return c.future;
   }
 
   /// Для резервной копии.
@@ -332,6 +392,11 @@ class AgroStore {
     cur.cadWatch.addAll(inc.cadWatch);
     cur.cadEvents.addAll(inc.cadEvents);
     cur.operators.addAll(inc.operators);
+    cur.prices.addAll(inc.prices);
+    cur.cropPrices.addAll(inc.cropPrices);
+    cur.opCosts.addAll(inc.opCosts);
+    if (inc.leasePerHa > 0) cur.leasePerHa = inc.leasePerHa;
+    cur.extraCosts.addAll(inc.extraCosts);
     await save(cur);
   }
 

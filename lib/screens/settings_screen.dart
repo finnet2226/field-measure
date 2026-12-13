@@ -18,6 +18,7 @@ import '../ui/widgets.dart';
 import '../geo/coords.dart';
 import 'gps_average_dialog.dart';
 import 'lock_screen.dart';
+import 'services_settings.dart';
 import 'trash_screen.dart';
 
 /// Настройки: список разделов → страница раздела. Всё сохраняется сразу.
@@ -45,6 +46,10 @@ class SettingsScreen extends StatelessWidget {
       body: AgroBackground(
         child: ListView(padding: const EdgeInsets.all(14), children: [
           item(Icons.palette, 'Оформление', 'Тема, крупный интерфейс, карточка замера', () => _Page('Оформление', s, _appearance)),
+          item(Icons.satellite_alt, 'Спутники', 'Источник снимков, ключ Copernicus, пожары NASA FIRMS',
+              () => SatSettingsPage(settings: s)),
+          item(Icons.cloud, 'Облако', s.cloudLogin.isEmpty ? 'Резервные копии и отчёты на Яндекс Диск, Mail.ru, Nextcloud' : s.cloudUrl,
+              () => CloudSettingsPage(settings: s)),
           item(Icons.eco, 'Агро', s.agroTab ? 'Вкладка включена: журнал, урожай, NDVI, севооборот, погода' : 'Вкладка скрыта',
               () => _Page('Агро', s, _agro)),
           item(Icons.straighten, 'Единицы и координаты', 'га, сотки, акры; градусы, UTM', () => _Page('Единицы и координаты', s, _units)),
@@ -68,7 +73,7 @@ class SettingsScreen extends StatelessWidget {
             child: Column(children: [
               ClipRRect(borderRadius: BorderRadius.circular(16), child: Image.asset('assets/logo_round.png', width: 72)),
               const SizedBox(height: 6),
-              const Text('Замер полей · версия 4.5', style: TextStyle(fontWeight: FontWeight.w600)),
+              const Text('Замер полей · версия 4.6.1', style: TextStyle(fontWeight: FontWeight.w600)),
               const SizedBox(height: 2),
               Text('Разработано К(Ф)Х Осёнов', style: TextStyle(color: Agro.of(context).muted)),
             ]),
@@ -91,7 +96,7 @@ class _Page extends StatefulWidget {
   State<_Page> createState() => _PageState();
 }
 
-class _PageState extends State<_Page> {
+class _PageState extends State<_Page> with SafeSetState {
   void _set(VoidCallback f) {
     setState(f);
     widget.s.save();
@@ -162,7 +167,11 @@ List<Widget> _agro(BuildContext c, AppSettings s, void Function(VoidCallback) se
             (v) => set(() => s.agroNdvi = v)),
         _switch('Севооборот', 'План, оценка предшественников, рекомендации', s.agroRotation,
             (v) => set(() => s.agroRotation = v)),
-        _switch('Погода', 'Прогноз, окна опрыскивания, сумма температур', s.agroWeather, (v) => set(() => s.agroWeather = v)),
+        _switch('Погода', 'Прогноз, окна опрыскивания, сумма температур, опасная погода', s.agroWeather,
+            (v) => set(() => s.agroWeather = v)),
+        _switch('Экономика', 'Себестоимость, выручка и маржа полей и культур', s.agroEcon, (v) => set(() => s.agroEcon = v)),
+        _switch('Калькулятор', 'Семена, удобрения по д.в., баковые смеси', s.agroCalc, (v) => set(() => s.agroCalc = v)),
+        _switch('Пожары', 'Очаги NASA FIRMS рядом с полями', s.agroFires, (v) => set(() => s.agroFires = v)),
         if (s.agroNdvi) ...[
           const SectionHeader('Снимки', icon: Icons.satellite_alt),
           Text('Брать снимки с облачностью до ${s.ndviCloudMax}%'),
@@ -294,7 +303,7 @@ class _BtPicker extends StatefulWidget {
   State<_BtPicker> createState() => _BtPickerState();
 }
 
-class _BtPickerState extends State<_BtPicker> {
+class _BtPickerState extends State<_BtPicker> with SafeSetState {
   List<Map<String, String>>? _devs;
 
   Future<void> _load() async {
@@ -345,7 +354,7 @@ class _GpsTest extends StatefulWidget {
   State<_GpsTest> createState() => _GpsTestState();
 }
 
-class _GpsTestState extends State<_GpsTest> {
+class _GpsTestState extends State<_GpsTest> with SafeSetState {
   StreamSubscription<GpsFix>? _sub;
   GpsFix? _f;
   String? _err;
@@ -664,7 +673,7 @@ class _CompassPage extends StatefulWidget {
   State<_CompassPage> createState() => _CompassPageState();
 }
 
-class _CompassPageState extends State<_CompassPage> {
+class _CompassPageState extends State<_CompassPage> with SafeSetState {
   final _c = CompassService();
   StreamSubscription<double>? _sub;
   double? _raw;
@@ -750,7 +759,7 @@ class _FortPage extends StatefulWidget {
   State<_FortPage> createState() => _FortPageState();
 }
 
-class _FortPageState extends State<_FortPage> {
+class _FortPageState extends State<_FortPage> with SafeSetState {
   late final _url = TextEditingController(text: widget.settings.fortUrl);
   late final _login = TextEditingController(text: widget.settings.fortLogin);
   final _pass = TextEditingController();
@@ -1009,7 +1018,7 @@ class _CalibPage extends StatefulWidget {
   State<_CalibPage> createState() => _CalibPageState();
 }
 
-class _CalibPageState extends State<_CalibPage> {
+class _CalibPageState extends State<_CalibPage> with SafeSetState {
   AppSettings get s => widget.settings;
   late final _e = TextEditingController(text: s.gpsCalibE.toStringAsFixed(2));
   late final _n = TextEditingController(text: s.gpsCalibN.toStringAsFixed(2));

@@ -15,7 +15,7 @@ class YieldScreen extends StatefulWidget {
   State<YieldScreen> createState() => _YieldScreenState();
 }
 
-class _YieldScreenState extends State<YieldScreen> {
+class _YieldScreenState extends State<YieldScreen> with SafeSetState {
   late String _season = widget.settings.currentSeason;
   List<FieldRecord> _fields = [];
   List<FieldRecord> _all = [];
@@ -158,7 +158,7 @@ class HarvestEditor extends StatefulWidget {
   State<HarvestEditor> createState() => _HarvestEditorState();
 }
 
-class _HarvestEditorState extends State<HarvestEditor> {
+class _HarvestEditorState extends State<HarvestEditor> with SafeSetState {
   Harvest? _h;
   bool _manual = false;
   final _manualC = TextEditingController();

@@ -19,7 +19,7 @@ class WeatherScreen extends StatefulWidget {
   State<WeatherScreen> createState() => _WeatherScreenState();
 }
 
-class _WeatherScreenState extends State<WeatherScreen> {
+class _WeatherScreenState extends State<WeatherScreen> with SafeSetState {
   FieldRecord? _field;
   LatLng? _p;
   String _place = '';

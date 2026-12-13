@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../gps/position.dart';
+import '../ui/widgets.dart';
 
 /// Результат усреднения: точка и оценка точности (м).
 class AveragedFix {
@@ -32,7 +33,7 @@ class GpsAverageDialog extends StatefulWidget {
   State<GpsAverageDialog> createState() => _GpsAverageDialogState();
 }
 
-class _GpsAverageDialogState extends State<GpsAverageDialog> {
+class _GpsAverageDialogState extends State<GpsAverageDialog> with SafeSetState {
   final _samples = <GpsFix>[];
   StreamSubscription<GpsFix>? _sub;
   Timer? _timer;

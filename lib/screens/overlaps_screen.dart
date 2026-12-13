@@ -24,7 +24,7 @@ class OverlapsScreen extends StatefulWidget {
   State<OverlapsScreen> createState() => _OverlapsScreenState();
 }
 
-class _OverlapsScreenState extends State<OverlapsScreen> {
+class _OverlapsScreenState extends State<OverlapsScreen> with SafeSetState {
   List<_Overlap>? _res;
   bool _seasonOnly = true;
   int _checked = 0;

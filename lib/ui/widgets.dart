@@ -221,3 +221,13 @@ void toast(BuildContext context, String m, {int seconds = 4}) {
     ..hideCurrentSnackBar()
     ..showSnackBar(SnackBar(content: Text(m), duration: Duration(seconds: seconds)));
 }
+
+
+/// Защита от обновления закрытого экрана: setState после долгой загрузки
+/// (сеть, файлы) молча пропускается, если пользователь уже ушёл с экрана.
+mixin SafeSetState<T extends StatefulWidget> on State<T> {
+  @override
+  void setState(VoidCallback fn) {
+    if (mounted) super.setState(fn);
+  }
+}

@@ -7,6 +7,7 @@ import 'package:latlong2/latlong.dart' hide Path;
 
 import '../data/storage.dart';
 import '../data/units.dart';
+import '../ui/widgets.dart';
 
 /// Профиль высот вдоль линии / периметра поля и уклон (данные Copernicus DEM через Open-Meteo).
 class ElevationScreen extends StatefulWidget {
@@ -26,7 +27,7 @@ class _Sample {
   _Sample(this.p, this.d);
 }
 
-class _ElevationScreenState extends State<ElevationScreen> {
+class _ElevationScreenState extends State<ElevationScreen> with SafeSetState {
   static const _dist = Distance();
   List<_Sample>? _s;
   List<_Sample>? _inner; // точки внутри поля (сетка) для перепада

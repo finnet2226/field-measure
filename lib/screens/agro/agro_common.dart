@@ -11,7 +11,7 @@ import '../../map/shifted_layer.dart';
 Future<List<FieldRecord>> seasonFields(String season, {bool includeArchived = false}) async {
   final all = await FieldStore.load();
   final list = all
-      .where((f) => f.type == MeasureType.area && (includeArchived || !f.archived) && f.season == season)
+      .where((f) => f.type == MeasureType.area && !f.isStrip && (includeArchived || !f.archived) && f.season == season)
       .toList()
     ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
   return list;
@@ -193,6 +193,9 @@ class _ChartPainter extends CustomPainter {
 
   static const _l = 36.0, _b = 20.0, _t = 8.0, _r = 8.0;
 
+  // диапазон осей считается один раз на отрисовку, а не для каждой точки
+  late final (double, double, int, int) _rng = _range();
+
   (double, double, int, int) _range() {
     var lo = minY ?? double.infinity, hi = maxY ?? -double.infinity;
     if (minY == null || maxY == null) {
@@ -211,7 +214,7 @@ class _ChartPainter extends CustomPainter {
   }
 
   Offset _pos(Size s, int i) {
-    final (lo, hi, t0, t1) = _range();
+    final (lo, hi, t0, t1) = _rng;
     final x = _l + (s.width - _l - _r) * (pts[i].$1.millisecondsSinceEpoch - t0) / (t1 - t0);
     final y = _t + (s.height - _t - _b) * (1 - (pts[i].$2 - lo) / (hi - lo));
     return Offset(x, y);
@@ -232,7 +235,7 @@ class _ChartPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final (lo, hi, _, _) = _range();
+    final (lo, hi, _, _) = _rng;
     final grid = Paint()
       ..color = fg.withValues(alpha: .15)
       ..strokeWidth = 1;

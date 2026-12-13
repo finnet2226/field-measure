@@ -10,8 +10,8 @@ import '../agro/agro_store.dart';
 import 'export.dart' show isDesktop;
 import 'storage.dart';
 
-/// Резервная копия: все замеры, фото и настройки в одном ZIP-файле.
-Future<String?> createBackup(AppSettings settings) async {
+/// ZIP резервной копии: все замеры, фото, агро-данные и настройки.
+Future<List<int>> backupBytes(AppSettings settings) async {
   final recs = await FieldStore.load();
   final arch = Archive();
   final out = <Map<String, dynamic>>[];
@@ -38,8 +38,17 @@ Future<String?> createBackup(AppSettings settings) async {
   final st = utf8.encode(jsonEncode(settings.toJson()));
   arch.addFile(ArchiveFile('settings.json', st.length, st));
   final List<int>? zip = ZipEncoder().encode(arch);
-  final bytes = zip ?? <int>[];
+  return zip ?? <int>[];
+}
 
+String backupFileName() {
+  final stamp = DateTime.now().toIso8601String().substring(0, 16).replaceAll(':', '-');
+  return 'FieldMeasure_backup_$stamp.zip';
+}
+
+/// Резервная копия: сохранить (ПК) или отправить (телефон).
+Future<String?> createBackup(AppSettings settings) async {
+  final bytes = await backupBytes(settings);
   final stamp = DateTime.now().toIso8601String().substring(0, 16).replaceAll(':', '-');
   final fileName = 'FieldMeasure_backup_$stamp.zip';
   if (isDesktop) {
@@ -69,6 +78,12 @@ Future<RestoreResult?> restoreBackup(AppSettings settings, {required bool replac
   final XFile? pf = await openFile();
   if (pf == null) return null;
   final List<int> bytes = await pf.readAsBytes();
+  return restoreFromBytes(settings, bytes, replace: replace, withSettings: withSettings);
+}
+
+/// Восстановление из байтов ZIP (файл или облако).
+Future<RestoreResult> restoreFromBytes(AppSettings settings, List<int> bytes,
+    {required bool replace, required bool withSettings}) async {
   final arch = ZipDecoder().decodeBytes(bytes);
   ArchiveFile? find(String name) {
     for (final f in arch.files) {

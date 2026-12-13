@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../data/secure.dart';
 import '../data/storage.dart';
 import '../ui/theme.dart';
+import '../ui/widgets.dart';
 
 /// Ввод нового PIN (дважды). Возвращает PIN или null.
 Future<String?> askNewPin(BuildContext context) async {
@@ -63,7 +64,7 @@ class LockScreen extends StatefulWidget {
   State<LockScreen> createState() => _LockScreenState();
 }
 
-class _LockScreenState extends State<LockScreen> {
+class _LockScreenState extends State<LockScreen> with SafeSetState {
   String _pin = '';
   String? _err;
   int _fails = 0;

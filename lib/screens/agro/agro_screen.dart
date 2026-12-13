@@ -5,7 +5,10 @@ import '../../data/storage.dart';
 import '../../ui/widgets.dart';
 import '../rotation_screen.dart';
 import 'agro_common.dart';
+import 'alerts_screen.dart';
+import 'calc_screen.dart';
 import 'crop_screen.dart';
+import 'economics_screen.dart';
 import 'journal_screen.dart';
 import 'ndvi_screen.dart';
 import 'weather_screen.dart';
@@ -21,7 +24,7 @@ class AgroScreen extends StatefulWidget {
   State<AgroScreen> createState() => _AgroScreenState();
 }
 
-class _AgroScreenState extends State<AgroScreen> {
+class _AgroScreenState extends State<AgroScreen> with SafeSetState {
   int _fields = 0;
   double _ha = 0;
   int _works = 0;
@@ -114,6 +117,34 @@ class _AgroScreenState extends State<AgroScreen> {
           title: 'Погода',
           subtitle: 'Прогноз, окна опрыскивания, сумма температур',
           onTap: () => open(WeatherScreen(settings: s)),
+        ),
+      if (s.agroWeather)
+        ToolTile(
+          icon: Icons.thunderstorm,
+          title: 'Опасная погода',
+          subtitle: 'Заморозки, град, шквал, ливень, жара по полям',
+          onTap: () => open(WeatherAlertsScreen(settings: s)),
+        ),
+      if (s.agroFires)
+        ToolTile(
+          icon: Icons.local_fire_department,
+          title: 'Пожары',
+          subtitle: 'Очаги рядом с полями (NASA FIRMS)',
+          onTap: () => open(FiresScreen(settings: s)),
+        ),
+      if (s.agroEcon)
+        ToolTile(
+          icon: Icons.account_balance_wallet,
+          title: 'Экономика',
+          subtitle: 'Себестоимость, выручка, маржа на гектар',
+          onTap: () => open(EconomicsScreen(settings: s)),
+        ),
+      if (s.agroCalc)
+        ToolTile(
+          icon: Icons.calculate,
+          title: 'Калькулятор',
+          subtitle: 'Семена, удобрения, баковая смесь',
+          onTap: () => open(CalcScreen(settings: s)),
         ),
     ];
     return Scaffold(
