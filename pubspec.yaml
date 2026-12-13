@@ -1,7 +1,7 @@
 name: field_measure
 description: Замер площади полей + кадастровые карты НСПД (РФ) и ЕГКН gov4c (РК).
 publish_to: 'none'
-version: 4.5.0+9
+version: 4.6.1+12
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -26,6 +26,7 @@ dependencies:
   flutter_secure_storage: ^9.2.2
   encrypt: ^5.0.3
   crypto: ^3.0.5
+  pdf: ^3.11.1
 
 dev_dependencies:
   flutter_test:
@@ -36,3 +37,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/
+    - assets/fonts/

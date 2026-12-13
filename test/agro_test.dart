@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:field_measure/agro/agro_store.dart';
 import 'package:field_measure/agro/crop_model.dart';
+import 'package:field_measure/agro/economics.dart';
 import 'package:field_measure/cadastre/cad_watch.dart';
 import 'package:field_measure/fort/time_report.dart';
 import 'package:field_measure/geo/roads.dart';
@@ -227,5 +228,59 @@ void main() {
     expect(d.any((x) => x.startsWith('Площадь')), isTrue);
     expect(d.any((x) => x.contains('Категория')), isTrue);
     expect(diffSnapshots(old, null), isNotEmpty);
+  });
+
+  test('Загонка помнит своё поле', () {
+    final z = FieldRecord(id: 'z1', name: 'Поле — загонка 1', points: const [LatLng(51, 71)], created: DateTime(2026), parentId: 'f1');
+    final c = z.copy();
+    expect(c.parentId, 'f1');
+    expect(c.isStrip, isTrue);
+    expect(FieldRecord(id: 'f1', name: 'Поле', points: const [], created: DateTime(2026)).copy().isStrip, isFalse);
+  });
+
+  test('Экономика поля: материалы, работы, аренда, выручка', () {
+    final f = FieldRecord(
+      id: 'e1',
+      name: 'Поле',
+      points: const [LatLng(51.0, 71.0), LatLng(51.0, 71.0143), LatLng(51.009, 71.0143), LatLng(51.009, 71.0)],
+      created: DateTime(2026),
+      season: '2026',
+      crop: 'Пшеница яровая',
+    );
+    final ha = f.area / 10000;
+    final d = AgroData()
+      ..works = [
+        WorkEntry(id: 'w1', fieldId: 'e1', lineage: 'e1', season: '2026', date: DateTime(2026, 5, 10),
+            kind: WorkKind.sowing, product: 'Семена Астана', rate: 0.15, rateUnit: 'т/га', areaHa: ha),
+      ]
+      ..prices = {'Семена Астана': 200}
+      ..opCosts = {'sowing': 5000}
+      ..leasePerHa = 3000
+      ..cropPrices = {'Пшеница яровая': 100000}
+      ..harvests = {
+        'e1': Harvest(fieldId: 'e1', lineage: 'e1', season: '2026', manualYield: 20),
+      };
+    final e = fieldEconomics(f, d);
+    // семена 150 кг/га × 200 = 30 000/га; посев 5 000/га; аренда 3 000/га
+    expect(e.costHa, closeTo(38000, 50));
+    // 20 ц/га = 2 т/га × 100 000 = 200 000/га
+    expect(e.revenue / ha, closeTo(200000, 100));
+    expect(e.missing, isEmpty);
+    expect(money(1234567, '₸'), '1 234 567 ₸');
+  });
+
+  test('Площадь пересчитывается при изменении контура', () {
+    final f = FieldRecord(
+      id: 'a1',
+      name: 'Поле',
+      points: [const LatLng(51.0, 71.0), const LatLng(51.0, 71.01), const LatLng(51.01, 71.01), const LatLng(51.01, 71.0)],
+      created: DateTime(2026),
+    );
+    final a1 = f.area;
+    expect(f.area, a1); // из кэша
+    f.points = [const LatLng(51.0, 71.0), const LatLng(51.0, 71.02), const LatLng(51.01, 71.02), const LatLng(51.01, 71.0)];
+    expect(f.area, closeTo(a1 * 2, a1 * 0.01));
+    f.points.add(const LatLng(51.005, 70.99)); // изменение того же списка
+    expect(f.area, greaterThan(a1 * 2));
   });
 }
