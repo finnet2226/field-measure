@@ -23,4 +23,4 @@ r = re.sub(r'VALUE "FileDescription", "[^"]*"', 'VALUE "FileDescription", "Field
 r = re.sub(r'VALUE "ProductName", "[^"]*"', 'VALUE "ProductName", "Field Measure"', r)
 r = re.sub(r'VALUE "CompanyName", "[^"]*"', 'VALUE "CompanyName", "KFH Osenov"', r)
 rc.write_text(r, encoding='utf-8')
-print('Windows настроен')
+print('Windows: OK')
