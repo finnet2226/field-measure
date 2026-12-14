@@ -1,5 +1,5 @@
 """Донастройка Windows-версии после `flutter create --platforms=windows`:
-иконка с трактором, заголовок окна «Замер полей», название программы."""
+иконка с трактором, заголовок окна, название программы, совместимость с новой Visual Studio."""
 import pathlib, re, shutil
 
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -23,4 +23,16 @@ r = re.sub(r'VALUE "FileDescription", "[^"]*"', 'VALUE "FileDescription", "Field
 r = re.sub(r'VALUE "ProductName", "[^"]*"', 'VALUE "ProductName", "Field Measure"', r)
 r = re.sub(r'VALUE "CompanyName", "[^"]*"', 'VALUE "CompanyName", "KFH Osenov"', r)
 rc.write_text(r, encoding='utf-8')
+
+# Новая Visual Studio запрещает устаревшие experimental/coroutine (их использует плагин local_auth_windows):
+# разрешаем их для всех модулей сборки
+cm = root / 'windows' / 'CMakeLists.txt'
+c = cm.read_text(encoding='utf-8')
+flag = 'add_compile_definitions(_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)'
+if flag not in c:
+    c = re.sub(r'(project\([^)]*\)\s*\n)', lambda m: m.group(1) + flag + '\n', c, count=1)
+    if flag not in c:
+        c = flag + '\n' + c
+    cm.write_text(c, encoding='utf-8')
+
 print('Windows: OK')
