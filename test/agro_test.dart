@@ -99,8 +99,29 @@ void main() {
     ]);
     // (20000 + 10000) кг / 100 = 300 ц на 10 га = 30 ц/га
     expect(hv.yieldCha(10), closeTo(30, 1e-9));
-    hv.manualYield = 25;
+    hv
+      ..manualYield = 25
+      ..mode = HarvestMode.manual;
     expect(hv.yieldCha(10), 25);
+  });
+
+  test('Урожайность по факту: валовой сбор с убранной площади', () {
+    final hv = Harvest(fieldId: 'f', lineage: 'f', season: '2026', areaHa: 40, grossKg: 96000);
+    expect(hv.mode, HarvestMode.fact);
+    // 96 000 кг / 100 = 960 ц на 40 га = 24 ц/га (поле 100 га, убрано 40)
+    expect(hv.yieldCha(100), closeTo(24, 1e-9));
+    expect(hv.grossT(100), closeTo(96, 1e-9));
+    expect(hv.leftHa(100), closeTo(60, 1e-9));
+    expect(hv.forecastFieldT(100), closeTo(240, 1e-9));
+    // без убранной площади урожайность не считается
+    expect(Harvest(fieldId: 'f', lineage: 'f', season: '2026', grossKg: 5000).yieldCha(100), isNull);
+    // рейсы с площадью: 30 т с 12 га = 25 ц/га
+    final r = Harvest(fieldId: 'f', lineage: 'f', season: '2026', loads: [
+      HarvestLoad(date: DateTime(2026, 9, 1), creditKg: 18000, areaHa: 7),
+      HarvestLoad(date: DateTime(2026, 9, 2), creditKg: 12000, areaHa: 5),
+    ]);
+    expect(r.mode, HarvestMode.loads);
+    expect(r.yieldCha(100), closeTo(25, 1e-9));
   });
 
   test('Опрыскивание: ветер и дождь', () {
@@ -266,7 +287,7 @@ void main() {
     // 20 ц/га = 2 т/га × 100 000 = 200 000/га
     expect(e.revenue / ha, closeTo(200000, 100));
     expect(e.missing, isEmpty);
-    expect(money(1234567, '₸'), '1 234 567 ₸');
+    expect(money(1234567, '₽'), '1 234 567 ₽');
   });
 
   test('Площадь пересчитывается при изменении контура', () {
@@ -282,5 +303,23 @@ void main() {
     expect(f.area, closeTo(a1 * 2, a1 * 0.01));
     f.points.add(const LatLng(51.005, 70.99)); // изменение того же списка
     expect(f.area, greaterThan(a1 * 2));
+  });
+
+  test('Скрытие и данные для разъединения сохраняются', () {
+    final a = FieldRecord(id: 'a', name: 'А', points: const [LatLng(51, 71), LatLng(51, 71.01), LatLng(51.01, 71.01)], created: DateTime(2026));
+    final b = FieldRecord(id: 'b', name: 'Б', points: const [LatLng(52, 71), LatLng(52, 71.01), LatLng(52.01, 71.01)], created: DateTime(2026));
+    final m = FieldRecord(
+      id: 'm',
+      name: 'А (объединено)',
+      points: a.points,
+      created: DateTime(2026),
+      hidden: true,
+      mergedFrom: [a.toJson(), b.toJson()],
+    );
+    final r = FieldRecord.fromJson(m.toJson());
+    expect(r.hidden, isTrue);
+    expect(r.canUnmerge, isTrue);
+    expect(FieldRecord.fromJson(r.mergedFrom[1]).name, 'Б');
+    expect(FieldRecord.fromJson(a.toJson()).hidden, isFalse);
   });
 }

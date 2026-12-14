@@ -1,0 +1,66 @@
+name: Build Windows
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Сгенерировать Windows-платформу
+        run: |
+          flutter create --platforms=windows --org kz.fieldmeasure --project-name field_measure .
+          Remove-Item -Force -ErrorAction SilentlyContinue test/widget_test.dart
+
+      - name: Донастроить Windows
+        run: python tool/patch_windows.py
+
+      - name: Зависимости
+        run: flutter pub get
+
+      - name: Сборка
+        run: flutter build windows --release
+
+      - name: Собрать папку программы
+        run: |
+          $out = "ZamerPoley"
+          Copy-Item -Recurse build/windows/x64/runner/Release $out
+          foreach ($d in 'msvcp140.dll','vcruntime140.dll','vcruntime140_1.dll') {
+            Copy-Item "C:\Windows\System32\$d" $out -ErrorAction SilentlyContinue
+          }
+          Rename-Item "$out/field_measure.exe" "Zamer poley.exe"
+          Compress-Archive -Path $out -DestinationPath field-measure-windows.zip
+          echo "### 🖥️ Windows-версия готова" >> $env:GITHUB_STEP_SUMMARY
+          echo "Распакуйте архив и запустите «Zamer poley.exe» из папки ZamerPoley." >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: field-measure-windows
+          path: field-measure-windows.zip
+
+      - name: Версия
+        id: rel
+        shell: bash
+        run: echo "v=$(grep -m1 '^version:' pubspec.yaml | sed 's/version:[[:space:]]*//; s/+.*//')" >> $GITHUB_OUTPUT
+
+      - name: Добавить в релиз
+        continue-on-error: true # релиз создаёт сборка APK; если её ещё нет — пропускаем
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.rel.outputs.v }}
+          name: Замер полей ${{ steps.rel.outputs.v }}
+          body_path: tool/release_notes.md
+          make_latest: true
+          files: field-measure-windows.zip
+

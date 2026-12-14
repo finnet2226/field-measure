@@ -24,6 +24,7 @@ perms = [
     "android.permission.BLUETOOTH_SCAN",
     "android.permission.USE_BIOMETRIC",
     "android.permission.VIBRATE",
+    "android.permission.REQUEST_INSTALL_PACKAGES",
 ]
 legacy_bt = [
     "android.permission.BLUETOOTH",
@@ -36,6 +37,19 @@ block = "".join(
 )
 s = re.sub(r"(<manifest[^>]*>\n?)", lambda m: m.group(1) + block, s, count=1)
 s = re.sub(r'android:label="[^"]*"', 'android:label="Замер полей"', s, count=1)
+# FileProvider для установки обновлений (класс объявлен в MainActivity.kt)
+_kt = list(pathlib.Path("android/app/src/main").rglob("MainActivity.kt"))
+_m = re.search(r"^package\s+([\w.]+)", _kt[0].read_text(encoding="utf-8"), re.M) if _kt else None
+_pkg = _m.group(1) if _m else "kz.fieldmeasure.field_measure"
+if "fm_update" not in s:
+    provider = (
+        f'        <provider android:name="{_pkg}.UpdateFileProvider"\n'
+        '            android:authorities="${applicationId}.fm_update"\n'
+        '            android:exported="false" android:grantUriPermissions="true">\n'
+        '            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/fm_update_paths"/>\n'
+        '        </provider>\n'
+    )
+    s = s.replace("</application>", provider + "    </application>", 1)
 p.write_text(s, encoding="utf-8")
 print("AndroidManifest: OK")
 
@@ -104,6 +118,21 @@ for src in pathlib.Path("tool/android_res").rglob("*"):
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)
 print("Ресурсы: OK")
+
+# ---------- androidx.core для FileProvider (обновление приложения) ----------
+app_kts0 = pathlib.Path("android/app/build.gradle.kts")
+app_groovy0 = pathlib.Path("android/app/build.gradle")
+if app_kts0.exists():
+    g = app_kts0.read_text(encoding="utf-8")
+    if "androidx.core:core" not in g:
+        g += '\ndependencies {\n    implementation("androidx.core:core:1.13.1")\n}\n'
+        app_kts0.write_text(g, encoding="utf-8")
+elif app_groovy0.exists():
+    g = app_groovy0.read_text(encoding="utf-8")
+    if "androidx.core:core" not in g:
+        g += "\ndependencies {\n    implementation 'androidx.core:core:1.13.1'\n}\n"
+        app_groovy0.write_text(g, encoding="utf-8")
+print("androidx.core: OK")
 
 # ---------- подпись своим ключом (если сборка положила android/key.properties) ----------
 app_kts = pathlib.Path("android/app/build.gradle.kts")

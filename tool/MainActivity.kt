@@ -51,6 +51,8 @@ class MainActivity : FlutterFragmentActivity() {
                     notifyUser(call.argument<String>("title") ?: "", call.argument<String>("text") ?: "", call.argument<Int>("id") ?: 0)
                     result.success(true)
                 }
+                "abis" -> result.success(Build.SUPPORTED_ABIS.toList())
+                "installApk" -> result.success(installApk(call.argument<String>("path") ?: ""))
                 "beep" -> {
                     beep(call.argument<Int>("ms") ?: 180)
                     result.success(true)
@@ -68,6 +70,27 @@ class MainActivity : FlutterFragmentActivity() {
                     sink = null
                 }
             })
+    }
+
+    /** Установка загруженного обновления поверх текущей версии. */
+    private fun installApk(path: String): String {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                startActivity(
+                    Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:$packageName"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+                return "perm"
+            }
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fm_update", java.io.File(path))
+            val i = Intent(Intent.ACTION_VIEW)
+                .setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(i)
+            "ok"
+        } catch (e: Exception) {
+            "error: ${e.message}"
+        }
     }
 
     private fun ensureNotify(): Boolean {
@@ -177,3 +200,6 @@ class MainActivity : FlutterFragmentActivity() {
         super.onDestroy()
     }
 }
+
+/** Свой FileProvider для файла обновления (не конфликтует с провайдерами плагинов). */
+class UpdateFileProvider : androidx.core.content.FileProvider()
