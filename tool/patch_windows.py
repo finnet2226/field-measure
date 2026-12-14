@@ -12,7 +12,7 @@ shutil.copy(root / 'tool' / 'windows' / 'app_icon.ico', win / 'resources' / 'app
 main = win / 'main.cpp'
 s = main.read_text(encoding='utf-8')
 title = ''.join('\\u%04x' % ord(c) if ord(c) > 127 else c for c in 'Замер полей')
-s = re.sub(r'window\.Create\(L"[^"]*"', f'window.Create(L"{title}"', s)
+s = re.sub(r'window\.Create\(L"[^"]*"', lambda m: f'window.Create(L"{title}"', s)
 s = s.replace('Win32Window::Size size(1280, 720);', 'Win32Window::Size size(1360, 860);')
 main.write_text(s, encoding='utf-8')
 
