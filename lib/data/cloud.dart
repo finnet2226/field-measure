@@ -72,6 +72,15 @@ class Cloud {
     return r.bodyBytes;
   }
 
+  /// Файл из облака или null, если его ещё нет.
+  static Future<List<int>?> downloadOrNull(AppSettings s, String name) async {
+    final h = await _auth(s);
+    final r = await _send('GET', _file(s, name), h);
+    if (r.statusCode == 404) return null;
+    if (r.statusCode != 200) throw CloudError(_err(r.statusCode));
+    return r.bodyBytes;
+  }
+
   static Future<void> delete(AppSettings s, String name) async {
     final h = await _auth(s);
     await _send('DELETE', _file(s, name), h);

@@ -36,6 +36,7 @@ class Agro extends ThemeExtension<Agro> {
   final Color bad;
   final Color mapPanel; // фон плавающих панелей на карте
   final Color onMapPanel;
+  final Color warn; // предупреждения (текст), читаемый на фоне темы
 
   const Agro({
     required this.style,
@@ -49,6 +50,7 @@ class Agro extends ThemeExtension<Agro> {
     required this.bad,
     required this.mapPanel,
     required this.onMapPanel,
+    required this.warn,
   });
 
   bool get glass => style == AgroStyle.glass;
@@ -70,12 +72,13 @@ ThemeData buildTheme(AgroStyle style, {bool large = false}) {
         panelBorder: Brand.line,
         topBar: Brand.lime,
         accent: Brand.green,
-        gold: Brand.gold,
+        gold: Color(0xFF8C6A00), // тёмное золото: текст читается на белом (контраст ≥ 4.5)
         muted: Brand.muted,
-        good: Color(0xFF16B84A),
+        good: Color(0xFF1E7B34),
         bad: Brand.bad,
         mapPanel: Color(0xF2FFFFFF),
         onMapPanel: Brand.text,
+        warn: Color(0xFFA35200),
       ),
     AgroStyle.glass => const Agro(
         style: AgroStyle.glass,
@@ -89,6 +92,7 @@ ThemeData buildTheme(AgroStyle style, {bool large = false}) {
         bad: Brand.badLight,
         mapPanel: Color(0xE6163F26),
         onMapPanel: Color(0xFFEEF7EC),
+        warn: Color(0xFFFFB74D),
       ),
     AgroStyle.sun => const Agro(
         style: AgroStyle.sun,
@@ -96,12 +100,13 @@ ThemeData buildTheme(AgroStyle style, {bool large = false}) {
         panelBorder: Colors.black,
         topBar: Colors.black,
         accent: Color(0xFF0B3D1E),
-        gold: Color(0xFFFFD400),
+        gold: Color(0xFF6B4F00),
         muted: Color(0xFF222222),
         good: Color(0xFF006B1F),
         bad: Color(0xFFB00000),
         mapPanel: Colors.white,
         onMapPanel: Colors.black,
+        warn: Color(0xFF8A4000),
       ),
   };
 
@@ -302,6 +307,7 @@ ThemeData buildNightTheme({bool large = false}) {
     bad: Color(0xFFEF9A9A),
     mapPanel: Color(0xEB080E0A),
     onMapPanel: Color(0xFFFFE6C8),
+    warn: Color(0xFFFFB74D),
   );
   return t.copyWith(
     scaffoldBackgroundColor: const Color(0xFF050A07),
@@ -335,3 +341,10 @@ ThemeData buildNightTheme({bool large = false}) {
     ),
   );
 }
+
+
+/// Палитры тем с фоном карточек — для проверки контраста (тест не даёт вернуть «белое на белом»).
+List<(String, Agro, Color)> themePalettes() => [
+      for (final st in AgroStyle.values) (st.name, buildTheme(st).extension<Agro>()!, buildTheme(st).scaffoldBackgroundColor),
+      ('night', buildNightTheme().extension<Agro>()!, buildNightTheme().scaffoldBackgroundColor),
+    ];

@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:latlong2/latlong.dart';
 
+import '../data/img_cache.dart';
 import '../data/storage.dart';
 import '../map/tiles.dart' show sharedClient;
 import 'agro_store.dart';
@@ -298,11 +299,14 @@ Future<NdviRaster> fieldRaster(FieldRecord f, Scene s) async {
     'rescale': '0,1',
     'max_size': '400',
   });
-  final r = await sharedClient
-      .post(u, headers: {'Content-Type': 'application/json', 'Accept': 'image/png'}, body: jsonEncode(_feature(f)))
-      .timeout(const Duration(seconds: 90));
-  if (r.statusCode != 200) throw NdviError('Растр NDVI: сервер ответил ${r.statusCode}');
-  final codec = await ui.instantiateImageCodec(r.bodyBytes);
+  final png = await ImgCache.get('pc-ndvi|${f.id}|${f.updated.millisecondsSinceEpoch}|${s.id}', () async {
+    final r = await sharedClient
+        .post(u, headers: {'Content-Type': 'application/json', 'Accept': 'image/png'}, body: jsonEncode(_feature(f)))
+        .timeout(const Duration(seconds: 90));
+    if (r.statusCode != 200) throw NdviError('Растр NDVI: сервер ответил ${r.statusCode}');
+    return r.bodyBytes;
+  });
+  final codec = await ui.instantiateImageCodec(png);
   final frame = await codec.getNextFrame();
   final img = frame.image;
   final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);

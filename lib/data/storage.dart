@@ -75,6 +75,7 @@ class FieldRecord {
   String parentId; // загонка: id поля, к которому она относится
   bool hidden; // не показывать на карте (остаётся в списке)
   List<Map<String, dynamic>> mergedFrom; // исходные поля объединения — для разъединения
+  List<Map<String, dynamic>> history; // журнал изменений: {t: время, d: устройство, w: что изменено}
 
   FieldRecord({
     required this.id,
@@ -101,8 +102,10 @@ class FieldRecord {
     this.parentId = '',
     this.hidden = false,
     List<Map<String, dynamic>>? mergedFrom,
+    List<Map<String, dynamic>>? history,
   })  : parts = parts ?? [],
         mergedFrom = mergedFrom ?? [],
+        history = history ?? [],
         updated = updated ?? created,
         photos = photos ?? [],
         holes = holes ?? [],
@@ -163,6 +166,35 @@ class FieldRecord {
   /// Поле получено объединением и может быть разъединено.
   bool get canUnmerge => mergedFrom.isNotEmpty;
 
+  /// Записать изменение в журнал поля (последние 40 записей).
+  void logChange(String what, {String? device, DateTime? at}) {
+    history.add({'t': (at ?? DateTime.now()).toIso8601String(), 'd': device ?? FieldStore.device, 'w': what});
+    if (history.length > 40) history.removeRange(0, history.length - 40);
+  }
+
+  /// Что изменилось по сравнению с прежней версией записи (для журнала изменений).
+  List<String> diffFrom(FieldRecord o) {
+    String ha(double m2) => '${(m2 / 10000).toStringAsFixed(2)} га';
+    final out = <String>[];
+    if (o.name != name) out.add('Название: «${o.name}» → «$name»');
+    if (o.crop != crop) out.add('Культура: ${o.crop.isEmpty ? '—' : o.crop} → ${crop.isEmpty ? '—' : crop}');
+    if (o.group != group) out.add('Группа: ${o.group.isEmpty ? '—' : o.group} → ${group.isEmpty ? '—' : group}');
+    if (o.season != season) out.add('Сезон: ${o.season} → $season');
+    final geo = o.points.length != points.length ||
+        o.holes.length != holes.length ||
+        o.parts.length != parts.length ||
+        (o.area - area).abs() > 1 ||
+        (points.isNotEmpty && o.points.isNotEmpty && (o.points.first != points.first || o.points.last != points.last));
+    if (geo) out.add(type == MeasureType.area ? 'Контур: ${ha(o.area)} → ${ha(area)}' : 'Изменены точки');
+    if (o.color != color || o.hatch != hatch || o.dashed != dashed) out.add('Оформление');
+    if (o.note != note) out.add('Заметка');
+    if (o.photos.length != photos.length) out.add('Фото: ${o.photos.length} → ${photos.length}');
+    if (o.archived != archived) out.add(archived ? 'В архив' : 'Из архива');
+    if (o.hidden != hidden) out.add(hidden ? 'Скрыто на карте' : 'Показано на карте');
+    if (o.parentId != parentId) out.add(parentId.isEmpty ? 'Отвязано от поля' : 'Привязано к полю');
+    return out;
+  }
+
   /// Все фото записи, включая фото исходных полей объединения.
   Iterable<String> get allPhotoRefs sync* {
     yield* photos;
@@ -195,6 +227,7 @@ class FieldRecord {
         if (parentId.isNotEmpty) 'parent': parentId,
         if (hidden) 'hidden': true,
         if (mergedFrom.isNotEmpty) 'merged': mergedFrom,
+        if (history.isNotEmpty) 'hist': history,
         'created': created.toIso8601String(),
         'updated': updated.toIso8601String(),
         'points': points.map((p) => [p.latitude, p.longitude]).toList(),
@@ -227,6 +260,7 @@ class FieldRecord {
         parentId: (j['parent'] ?? '') as String,
         hidden: (j['hidden'] ?? false) as bool,
         mergedFrom: [for (final m in (j['merged'] ?? const []) as List) (m as Map).cast<String, dynamic>()],
+        history: [for (final m in (j['hist'] ?? const []) as List) (m as Map).cast<String, dynamic>()],
         created: DateTime.parse(j['created'] as String),
         updated: j['updated'] == null ? null : DateTime.parse(j['updated'] as String),
         points: (j['points'] as List)
@@ -236,6 +270,9 @@ class FieldRecord {
 }
 
 class FieldStore {
+  /// Название устройства для журнала изменений («Телефон», «Компьютер» или своё).
+  static String device = Platform.isWindows || Platform.isLinux || Platform.isMacOS ? 'Компьютер' : 'Телефон';
+
   static Future<File> _file() async {
     final dir = await AppDirs.data();
     return File('${dir.path}${Platform.pathSeparator}fields.json');
@@ -344,13 +381,23 @@ class FieldStore {
   /// Добавляет или обновляет запись (по id).
   static Future<void> upsert(FieldRecord r) => upsertAll([r]);
 
-  static Future<void> upsertAll(List<FieldRecord> rs) => _modify((all) {
+  static Future<void> upsertAll(List<FieldRecord> rs, {bool log = true}) => _modify((all) {
         final idx = {for (var i = 0; i < all.length; i++) all[i].id: i};
+        final now = DateTime.now();
         for (final r in rs) {
           final i = idx[r.id];
           if (i != null) {
+            if (log) {
+              final d = r.diffFrom(all[i]);
+              if (d.isNotEmpty) {
+                r.logChange(d.join('; '));
+                // любое изменение — свежая дата (по ней синхронизация выбирает версию)
+                if (!r.updated.isAfter(all[i].updated)) r.updated = now;
+              }
+            }
             all[i] = r;
           } else {
+            if (log && r.history.isEmpty) r.logChange('Создано');
             idx[r.id] = all.length;
             all.add(r);
           }
@@ -365,18 +412,82 @@ class FieldStore {
   static Future<void> removeAll(Set<String> ids) => _modify((all) {
         final now = DateTime.now();
         for (final e in all) {
-          if (ids.contains(e.id)) e.deletedAt = now;
+          if (ids.contains(e.id)) {
+            e.deletedAt = now;
+            e.updated = now;
+            e.logChange('В корзину');
+          }
         }
       });
 
   static Future<void> restore(Set<String> ids) => _modify((all) {
+        final now = DateTime.now();
         for (final e in all) {
-          if (ids.contains(e.id)) e.deletedAt = null;
+          if (ids.contains(e.id)) {
+            e.deletedAt = null;
+            e.updated = now;
+            e.logChange('Восстановлено из корзины');
+          }
         }
       });
 
   /// Удалить навсегда.
+  /// Поля, удалённые навсегда (id → время, мс) — чтобы синхронизация не вернула их с другого устройства.
+  static Future<Map<String, int>> tomb() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final m = jsonDecode(p.getString('fields_tomb') ?? '{}') as Map;
+      return {for (final e in m.entries) if (e.value is num) '${e.key}': (e.value as num).toInt()};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  static Future<void> saveTomb(Map<String, int> t) async {
+    final old = DateTime.now().millisecondsSinceEpoch - const Duration(days: 180).inMilliseconds;
+    t.removeWhere((_, v) => v < old);
+    final p = await SharedPreferences.getInstance();
+    await p.setString('fields_tomb', jsonEncode(t));
+  }
+
+  /// Слияние с данными другого устройства: по каждому полю остаётся более свежая версия.
+  /// Возвращает число изменённых локально записей.
+  static Future<int> mergeRemote(List<FieldRecord> remote, Map<String, int> remoteTomb) async {
+    final tb = {...await FieldStore.tomb(), ...remoteTomb};
+    var changed = 0;
+    await _modify((all) {
+      final byId = {for (var i = 0; i < all.length; i++) all[i].id: i};
+      for (final r in remote) {
+        final t = tb[r.id];
+        if (t != null && t >= r.updated.millisecondsSinceEpoch) continue; // удалено навсегда
+        final i = byId[r.id];
+        if (i == null) {
+          byId[r.id] = all.length;
+          all.add(r);
+          changed++;
+        } else if (r.updated.isAfter(all[i].updated)) {
+          all[i] = r;
+          changed++;
+        }
+      }
+      final before = all.length;
+      all.removeWhere((e) {
+        final t = tb[e.id];
+        return t != null && t >= e.updated.millisecondsSinceEpoch;
+      });
+      changed += before - all.length;
+    });
+    await saveTomb(tb);
+    return changed;
+  }
+
   static Future<void> purge(Set<String> ids) async {
+    final t = await tomb();
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final id in ids) {
+      t[id] = now;
+    }
+    await saveTomb(t);
     final all = await loadAll();
     final gone = all.where((e) => ids.contains(e.id)).toList();
     // фото, на которые ссылаются оставшиеся записи (копии, объединённые поля), не удаляем
@@ -407,6 +518,7 @@ class FieldStore {
         }
         src.deletedAt = null;
         src.updated = DateTime.now();
+        src.logChange('Возвращено разъединением «${merged.name}»');
         final i = idx[src.id];
         if (i != null) {
           all[i] = src;
@@ -416,7 +528,11 @@ class FieldStore {
         n++;
       }
       for (final e in all) {
-        if (e.id == merged.id) e.deletedAt = DateTime.now();
+        if (e.id == merged.id) {
+          e.deletedAt = DateTime.now();
+          e.updated = DateTime.now();
+          e.logChange('Разъединено');
+        }
       }
     });
     return n;
@@ -468,6 +584,17 @@ class AppSettings {
   String lengthUnit = 'auto';
   bool showEdgeLengths = true;
   bool showSavedOnMap = true;
+  bool fieldsGrid = false; // список замеров плиткой
+  bool tipPoint = false; // подсказка про каплю уже показана
+  bool oneHand = false; // все кнопки карты внизу
+  // синхронизация и фоновые задачи
+  bool syncEnabled = false;
+  String syncLast = '';
+  String deviceName = '';
+  bool bgWifiOnly = false; // тяжёлые фоновые задачи (облако) — только по Wi-Fi
+  bool bgChargingOnly = false; // … и только на зарядке
+  bool bgAlertsAnyNet = true; // опасная погода и пожары — по любой сети
+  int fieldsSort = 0; // сортировка списка замеров
   bool smartMarker = false;
   int coordFormat = 0; // 0 градусы, 1 г°м′с″, 2 UTM
   double gpsMinAccuracy = 20;
@@ -478,7 +605,9 @@ class AppSettings {
   int activeCustomLayer = -1;
   String currentSeason = defaultSeason();
   bool mapCurrentSeasonOnly = false;
-  int themeMode = 0; // 0 системная, 1 светлая «Поле», 2 тёмная «Стекло», 3 «Солнце»
+  int themeMode = 0; // 0 системная, 1 светлая «Поле», 2 тёмная «Стекло», 3 «Солнце», 4 «Ночь», 5 авто по солнцу
+  double textScale = 1.0; // размер шрифта
+  double sunLat = 0, sunLon = 0; // где считать восход/закат (последнее место работы)
   bool largeUi = false;
   // интерфейс карты
   bool floatingCard = true;
@@ -591,6 +720,19 @@ class AppSettings {
         'currentSeason': currentSeason,
         'mapCurrentSeasonOnly': mapCurrentSeasonOnly,
         'themeMode': themeMode,
+        'fieldsGrid': fieldsGrid,
+        'tipPoint': tipPoint,
+        'oneHand': oneHand,
+        'syncEnabled': syncEnabled,
+        'syncLast': syncLast,
+        'deviceName': deviceName,
+        'bgWifiOnly': bgWifiOnly,
+        'bgChargingOnly': bgChargingOnly,
+        'bgAlertsAnyNet': bgAlertsAnyNet,
+        'fieldsSort': fieldsSort,
+        'textScale': textScale,
+        'sunLat': sunLat,
+        'sunLon': sunLon,
         'largeUi': largeUi,
         'floatingCard': floatingCard,
         'showAreaLabels': showAreaLabels,
@@ -699,6 +841,19 @@ class AppSettings {
     currentSeason = v('currentSeason', currentSeason);
     mapCurrentSeasonOnly = v('mapCurrentSeasonOnly', mapCurrentSeasonOnly);
     themeMode = v('themeMode', themeMode);
+    fieldsGrid = v('fieldsGrid', fieldsGrid);
+    tipPoint = v('tipPoint', tipPoint);
+    oneHand = v('oneHand', oneHand);
+    syncEnabled = v('syncEnabled', syncEnabled);
+    syncLast = v('syncLast', syncLast);
+    deviceName = v('deviceName', deviceName);
+    bgWifiOnly = v('bgWifiOnly', bgWifiOnly);
+    bgChargingOnly = v('bgChargingOnly', bgChargingOnly);
+    bgAlertsAnyNet = v('bgAlertsAnyNet', bgAlertsAnyNet);
+    fieldsSort = v('fieldsSort', fieldsSort);
+    textScale = (v<num>('textScale', textScale)).toDouble();
+    sunLat = (v<num>('sunLat', sunLat)).toDouble();
+    sunLon = (v<num>('sunLon', sunLon)).toDouble();
     largeUi = v('largeUi', largeUi);
     floatingCard = v('floatingCard', floatingCard);
     showAreaLabels = v('showAreaLabels', showAreaLabels);

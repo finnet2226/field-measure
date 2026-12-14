@@ -10,10 +10,12 @@ class AgroBackground extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final a = Agro.of(context);
-    if (!a.glass) return child;
+    // «Солнце» — без фото: максимальный контраст на улице
+    if (a.style == AgroStyle.sun) return child;
     return Stack(fit: StackFit.expand, children: [
-      Image.asset('assets/bg.jpg', fit: BoxFit.cover),
-      Container(color: const Color(0x9E0A1E12)),
+      Image.asset('assets/bg.jpg', fit: BoxFit.cover, gaplessPlayback: true),
+      // светлая тема: фото едва заметно, текст на нём не теряется
+      Container(color: a.glass ? const Color(0x9E0A1E12) : Brand.paper.withValues(alpha: .93)),
       child,
     ]);
   }
@@ -231,3 +233,57 @@ mixin SafeSetState<T extends StatefulWidget> on State<T> {
     if (mounted) super.setState(fn);
   }
 }
+
+/// Пустой экран: значок, пояснение и кнопка — что сделать дальше.
+class EmptyState extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String? text;
+  final String? action;
+  final VoidCallback? onAction;
+  final String? secondary;
+  final VoidCallback? onSecondary;
+
+  const EmptyState({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.text,
+    this.action,
+    this.onAction,
+    this.secondary,
+    this.onSecondary,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final a = Agro.of(context);
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(28),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 420),
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Container(
+              padding: const EdgeInsets.all(18),
+              decoration: BoxDecoration(color: a.accent.withValues(alpha: .1), shape: BoxShape.circle),
+              child: Icon(icon, size: 48, color: a.accent),
+            ),
+            const SizedBox(height: 14),
+            Text(title, textAlign: TextAlign.center, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w700)),
+            if (text != null) ...[
+              const SizedBox(height: 6),
+              Text(text!, textAlign: TextAlign.center, style: TextStyle(color: a.muted)),
+            ],
+            if (action != null) ...[
+              const SizedBox(height: 18),
+              FilledButton.icon(onPressed: onAction, icon: const Icon(Icons.add), label: Text(action!)),
+            ],
+            if (secondary != null) TextButton(onPressed: onSecondary, child: Text(secondary!)),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+

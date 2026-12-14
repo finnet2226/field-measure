@@ -27,8 +27,21 @@ class AppBus {
 
   static void showOnMap(FieldAction a) {
     mapAction.value = a;
-    tab.value = 0;
+    // на широком экране список и карта видны вместе — вкладку не переключаем
+    if (!(split && tab.value == 1) || a.kind != MapActionKind.show) tab.value = 0;
   }
+
+  /// Широкий экран: список замеров слева, карта справа.
+  static bool split = false;
+
+  /// Поле под указателем мыши в списке — подсвечивается на карте.
+  static final hover = ValueNotifier<String?>(null);
+
+  /// Запрос начать рисование нового поля (из пустого списка, меню карты).
+  static final startDraw = ValueNotifier<int>(0);
+
+  /// Запрос открыть поиск по карте (Ctrl+F).
+  static final openSearch = ValueNotifier<int>(0);
 
   static void changed() => dataChanged.value++;
 

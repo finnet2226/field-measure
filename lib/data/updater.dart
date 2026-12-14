@@ -135,7 +135,9 @@ class Updater {
   /// Подходящий файл для этого устройства.
   static Future<ReleaseAsset?> pickAsset(UpdateInfo u) async {
     if (Platform.isWindows) {
-      return u.assets.where((a) => a.name.toLowerCase().endsWith('.zip') && a.name.toLowerCase().contains('windows')).firstOrNull;
+      // установщик удобнее: сам закрывает программу и ставит новую версию поверх
+      return u.assets.where((a) => a.name.toLowerCase().endsWith('setup.exe')).firstOrNull ??
+          u.assets.where((a) => a.name.toLowerCase().endsWith('.zip') && a.name.toLowerCase().contains('windows')).firstOrNull;
     }
     final apks = u.assets.where((a) => a.name.toLowerCase().endsWith('.apk')).toList();
     if (apks.isEmpty) return null;
@@ -210,6 +212,14 @@ class Updater {
 
   /// Установка APK. Возвращает 'ok', 'perm' (нужно разрешить установку) или текст ошибки.
   static Future<String> install(File apk) async {
+    if (Platform.isWindows && apk.path.toLowerCase().endsWith('.exe')) {
+      try {
+        await Process.start(apk.path, const [], mode: ProcessStartMode.detached);
+        exit(0); // установщик заменит файлы закрытой программы
+      } catch (e) {
+        return 'Не удалось запустить установщик: $e';
+      }
+    }
     try {
       return (await _ch.invokeMethod<String>('installApk', {'path': apk.path})) ?? 'error';
     } on MissingPluginException {

@@ -20,6 +20,12 @@ Future<List<FieldRecord>?> pickAndImportAny(BuildContext context) async {
   for (final f in files) {
     named[f.name.toLowerCase()] = await f.readAsBytes();
   }
+  if (!context.mounted) return null;
+  return importNamedFiles(context, named);
+}
+
+/// Разбор набора файлов (имя в нижнем регистре → содержимое): из диалога или перетаскиванием в окно.
+Future<List<FieldRecord>?> importNamedFiles(BuildContext context, Map<String, Uint8List> named) async {
   // Shapefile: ZIP с .shp или набор файлов
   final zipShp = named.entries.where((e) => e.key.endsWith('.zip')).toList();
   if (zipShp.isNotEmpty) {

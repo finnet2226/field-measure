@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import '../data/img_cache.dart';
 import '../data/secure.dart';
 import '../data/storage.dart';
 import '../map/tiles.dart' show sharedClient;
@@ -186,7 +187,11 @@ function evaluatePixel(s) {
   }
 
   /// Цветная картинка индекса за день (PNG, прозрачная вне поля).
-  static Future<Uint8List> s2Image(AppSettings s, FieldRecord f, DateTime day, IndexKind k) async {
+  static Future<Uint8List> s2Image(AppSettings s, FieldRecord f, DateTime day, IndexKind k) =>
+      ImgCache.get('cdse-s2|${f.id}|${f.updated.millisecondsSinceEpoch}|${day.toIso8601String().substring(0, 10)}|${k.name}',
+          () => _s2ImageNet(s, f, day, k));
+
+  static Future<Uint8List> _s2ImageNet(AppSettings s, FieldRecord f, DateTime day, IndexKind k) async {
     final (lo, hi) = k.range;
     final stops = [for (var i = 0; i < 5; i++) lo + (hi - lo) * i / 4];
     final colors = k == IndexKind.ndmi
@@ -285,7 +290,11 @@ function evaluatePixel(s) {
   }
 
   /// Радарная картинка за день: серый — отражение VV, синий — вода.
-  static Future<Uint8List> s1Image(AppSettings s, FieldRecord f, DateTime day) async {
+  static Future<Uint8List> s1Image(AppSettings s, FieldRecord f, DateTime day) =>
+      ImgCache.get('cdse-s1|${f.id}|${f.updated.millisecondsSinceEpoch}|${day.toIso8601String().substring(0, 10)}',
+          () => _s1ImageNet(s, f, day));
+
+  static Future<Uint8List> _s1ImageNet(AppSettings s, FieldRecord f, DateTime day) async {
     const es = '''//VERSION=3
 function setup() { return {input: ["VV", "dataMask"], output: {bands: 4}}; }
 function evaluatePixel(s) {

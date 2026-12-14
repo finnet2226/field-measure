@@ -151,6 +151,10 @@ LayerSpec? cadastreSpec(CadastreSource src, Gov4cSettings g) {
           ),
           tileProvider: prov,
           userAgentPackageName: 'kz.fieldmeasure.app',
+          // плавное короткое появление; соседние тайлы держатся в памяти — без мигания при сдвиге
+          tileDisplay: const TileDisplay.fadeIn(duration: Duration(milliseconds: 120)),
+          keepBuffer: 3,
+          panBuffer: 1,
           minZoom: 10,
           maxNativeZoom: 19,
         ),
@@ -167,6 +171,10 @@ LayerSpec? cadastreSpec(CadastreSource src, Gov4cSettings g) {
           urlTemplate: '$gov4cWms?z={z}&x={x}&y={y}',
           tileProvider: prov,
           userAgentPackageName: 'kz.fieldmeasure.app',
+          // плавное короткое появление; соседние тайлы держатся в памяти — без мигания при сдвиге
+          tileDisplay: const TileDisplay.fadeIn(duration: Duration(milliseconds: 120)),
+          keepBuffer: 3,
+          panBuffer: 1,
           minZoom: 10,
           maxNativeZoom: 19,
         ),

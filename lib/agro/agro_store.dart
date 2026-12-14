@@ -37,6 +37,7 @@ class WorkEntry {
   double areaHa;
   String note;
   String source; // '' вручную, 'fort' — из Fort Monitor
+  int m; // время последнего изменения (мс) — для синхронизации устройств
 
   WorkEntry({
     required this.id,
@@ -54,6 +55,7 @@ class WorkEntry {
     this.areaHa = 0,
     this.note = '',
     this.source = '',
+    this.m = 0,
   });
 
   /// Общий расход за работу (норма × площадь).
@@ -75,6 +77,7 @@ class WorkEntry {
         'areaHa': areaHa,
         'note': note,
         'source': source,
+        if (m > 0) 'm': m,
       };
 
   factory WorkEntry.fromJson(Map<String, dynamic> j) => WorkEntry(
@@ -93,6 +96,7 @@ class WorkEntry {
         areaHa: ((j['areaHa'] ?? 0) as num).toDouble(),
         note: '${j['note'] ?? ''}',
         source: '${j['source'] ?? ''}',
+        m: ((j['m'] ?? 0) as num).toInt(),
       );
 }
 
@@ -144,6 +148,7 @@ class Harvest {
   double? areaHa; // фактически убранная площадь, га
   double? grossKg; // валовой сбор с убранной площади, кг — режим «по факту»
   HarvestMode mode;
+  int m = 0; // время последнего изменения (мс) — для синхронизации
 
   Harvest({
     required this.fieldId,
@@ -227,6 +232,7 @@ class Harvest {
         'areaHa': areaHa,
         'grossKg': grossKg,
         'mode': mode.name,
+        if (m > 0) 'm': m,
       };
 
   factory Harvest.fromJson(Map<String, dynamic> j) => Harvest(
@@ -239,7 +245,7 @@ class Harvest {
         areaHa: (j['areaHa'] as num?)?.toDouble(),
         grossKg: (j['grossKg'] as num?)?.toDouble(),
         mode: HarvestMode.values.where((m) => m.name == j['mode']).firstOrNull,
-      );
+      )..m = ((j['m'] ?? 0) as num).toInt();
 }
 
 /// Значение NDVI поля на дату снимка.
@@ -282,6 +288,9 @@ class AgroData {
   double leasePerHa = 0; // аренда за га в год
   Map<String, List<Map<String, dynamic>>> extraCosts = {}; // fieldId → прочие затраты [{name, sum}]
   List<String> seenAlerts = []; // уже показанные предупреждения (погода, пожары)
+  // синхронизация: удалённые записи ('w:id' работа, 'h:id' урожай, 'f:id' поле навсегда) → когда удалены (мс)
+  Map<String, int> tomb = {};
+  int savedAt = 0; // когда данные сохранены последний раз (мс)
 
   Map<String, dynamic> toJson() => {
         'version': 1,
@@ -300,6 +309,8 @@ class AgroData {
         'leasePerHa': leasePerHa,
         'extraCosts': extraCosts,
         'seenAlerts': seenAlerts,
+        'tomb': tomb,
+        'savedAt': savedAt,
       };
 
   static AgroData fromJson(Map<String, dynamic> j) {
@@ -363,6 +374,9 @@ class AgroData {
     }
     final sa = j['seenAlerts'];
     if (sa is List) d.seenAlerts = sa.map((e) => '$e').toList();
+    final tb = j['tomb'];
+    if (tb is Map) d.tomb = {for (final e in tb.entries) if (e.value is num) '${e.key}': (e.value as num).toInt()};
+    d.savedAt = ((j['savedAt'] ?? 0) as num).toInt();
     return d;
   }
 
@@ -386,8 +400,50 @@ class AgroStore {
   static Future<AgroData>? _loading;
   static Future<void> _queue = Future.value();
 
-  static Future<AgroData> _read(File f) async =>
-      AgroData.fromJson(jsonDecode(await Secure.decrypt(await f.readAsString())) as Map<String, dynamic>);
+  static Future<AgroData> _read(File f) async {
+    final d = AgroData.fromJson(jsonDecode(await Secure.decrypt(await f.readAsString())) as Map<String, dynamic>);
+    _remember(d);
+    return d;
+  }
+
+  // последнее сохранённое состояние записей (без отметки времени) — чтобы видеть, что изменилось
+  static final Map<String, String> _prevWorks = {}, _prevHarv = {};
+
+  static String _sig(Map<String, dynamic> j) => jsonEncode(Map.of(j)..remove('m'));
+
+  static void _remember(AgroData d) {
+    _prevWorks
+      ..clear()
+      ..addAll({for (final w in d.works) w.id: _sig(w.toJson())});
+    _prevHarv
+      ..clear()
+      ..addAll({for (final e in d.harvests.entries) e.key: _sig(e.value.toJson())});
+  }
+
+  /// Отметить изменённые записи временем, удалённые — в «надгробия» (для синхронизации).
+  static void _stamp(AgroData d) {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final ids = <String>{};
+    for (final w in d.works) {
+      ids.add(w.id);
+      if (_prevWorks[w.id] != _sig(w.toJson())) w.m = now;
+      d.tomb.remove('w:${w.id}');
+    }
+    for (final id in _prevWorks.keys) {
+      if (!ids.contains(id)) d.tomb['w:$id'] = now;
+    }
+    for (final e in d.harvests.entries) {
+      if (_prevHarv[e.key] != _sig(e.value.toJson())) e.value.m = now;
+      d.tomb.remove('h:${e.key}');
+    }
+    for (final id in _prevHarv.keys) {
+      if (!d.harvests.containsKey(id)) d.tomb['h:$id'] = now;
+    }
+    // надгробия старше 180 дней больше не нужны
+    final old = now - const Duration(days: 180).inMilliseconds;
+    d.tomb.removeWhere((_, t) => t < old);
+    d.savedAt = now;
+  }
 
   static Future<AgroData> load() async {
     if (_cache != null) return _cache!;
@@ -412,11 +468,17 @@ class AgroStore {
   }
 
   /// Сохранение строго по очереди; прежняя версия файла остаётся как .bak.
-  static Future<void> save([AgroData? d]) {
+  static Future<void> save([AgroData? d, bool stamp = true]) {
     final c = Completer<void>();
     _queue = _queue.then((_) async {
       try {
         final data = d ?? await load();
+        if (stamp) {
+          _stamp(data);
+        } else {
+          data.savedAt = DateTime.now().millisecondsSinceEpoch;
+        }
+        _remember(data);
         _cache = data;
         final f = await _file();
         final tmp = File('${f.path}.tmp');
@@ -436,6 +498,63 @@ class AgroStore {
       }
     });
     return c.future;
+  }
+
+  /// Слияние с данными другого устройства (синхронизация): по каждой записи — более свежая версия,
+  /// удалённые на любом устройстве записи удаляются. Справочники — от устройства, сохранявшего позже.
+  static Future<void> mergeRemote(AgroData r) async {
+    final cur = await load();
+    final tomb = <String, int>{...cur.tomb};
+    for (final e in r.tomb.entries) {
+      if ((tomb[e.key] ?? 0) < e.value) tomb[e.key] = e.value;
+    }
+    bool dead(String key, int m) => (tomb[key] ?? -1) >= m && tomb.containsKey(key);
+    // работы
+    final works = <String, WorkEntry>{for (final w in cur.works) w.id: w};
+    for (final w in r.works) {
+      final l = works[w.id];
+      if (l == null || w.m > l.m) works[w.id] = w;
+    }
+    works.removeWhere((id, w) => dead('w:$id', w.m));
+    cur.works = works.values.toList();
+    // урожай
+    for (final e in r.harvests.entries) {
+      final l = cur.harvests[e.key];
+      if (l == null || e.value.m > l.m) cur.harvests[e.key] = e.value;
+    }
+    cur.harvests.removeWhere((id, h) => dead('h:$id', h.m));
+    // справочники и кэши: недостающее добавляем, при расхождении — от более позднего сохранения
+    final remoteNewer = r.savedAt > cur.savedAt;
+    void mergeMap<T>(Map<String, T> mine, Map<String, T> theirs) {
+      for (final e in theirs.entries) {
+        if (remoteNewer || !mine.containsKey(e.key)) mine[e.key] = e.value;
+      }
+    }
+
+    mergeMap(cur.plans, r.plans);
+    mergeMap(cur.params, r.params);
+    mergeMap(cur.cadWatch, r.cadWatch);
+    mergeMap(cur.operators, r.operators);
+    mergeMap(cur.prices, r.prices);
+    mergeMap(cur.cropPrices, r.cropPrices);
+    mergeMap(cur.opCosts, r.opCosts);
+    mergeMap(cur.extraCosts, r.extraCosts);
+    mergeMap(cur.ndviSig, r.ndviSig);
+    // ряды снимков: оставляем более полный
+    for (final e in r.ndvi.entries) {
+      final l = cur.ndvi[e.key];
+      if (l == null || e.value.length > l.length) cur.ndvi[e.key] = e.value;
+    }
+    if (remoteNewer && r.leasePerHa > 0) cur.leasePerHa = r.leasePerHa;
+    cur.seenAlerts = {...cur.seenAlerts, ...r.seenAlerts}.toList();
+    if (cur.seenAlerts.length > 500) cur.seenAlerts = cur.seenAlerts.sublist(cur.seenAlerts.length - 500);
+    final ev = {for (final e in cur.cadEvents) jsonEncode(e): e};
+    for (final e in r.cadEvents) {
+      ev.putIfAbsent(jsonEncode(e), () => e);
+    }
+    cur.cadEvents = ev.values.toList();
+    cur.tomb = tomb;
+    await save(cur, false);
   }
 
   /// Для резервной копии.
