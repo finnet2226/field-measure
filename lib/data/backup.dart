@@ -9,6 +9,7 @@ import 'package:share_plus/share_plus.dart';
 import '../agro/agro_store.dart';
 import 'export.dart' show isDesktop;
 import 'storage.dart';
+import 'app_dirs.dart';
 
 /// ZIP резервной копии: все замеры, фото, агро-данные и настройки.
 Future<List<int>> backupBytes(AppSettings settings) async {
@@ -52,9 +53,7 @@ Future<String?> createBackup(AppSettings settings) async {
   final stamp = DateTime.now().toIso8601String().substring(0, 16).replaceAll(':', '-');
   final fileName = 'FieldMeasure_backup_$stamp.zip';
   if (isDesktop) {
-    final docs = await getApplicationDocumentsDirectory();
-    final dir = Directory('${docs.path}${Platform.pathSeparator}FieldMeasure');
-    await dir.create(recursive: true);
+    final dir = await AppDirs.userFiles();
     final f = File('${dir.path}${Platform.pathSeparator}$fileName');
     await f.writeAsBytes(bytes);
     return f.path;

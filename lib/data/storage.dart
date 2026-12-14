@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../cadastre/cadastre.dart';
 import '../geo/measure.dart';
 import 'secure.dart';
+import 'app_dirs.dart';
 
 /// Тип замера: площадь (полигон), расстояние (линия), точка интереса.
 enum MeasureType { area, distance, poi }
@@ -236,7 +237,7 @@ class FieldRecord {
 
 class FieldStore {
   static Future<File> _file() async {
-    final dir = await getApplicationDocumentsDirectory();
+    final dir = await AppDirs.data();
     return File('${dir.path}${Platform.pathSeparator}fields.json');
   }
 
@@ -316,6 +317,7 @@ class FieldStore {
   /// Запись файла: прежняя версия сохраняется как .bak, новая пишется через временный файл.
   static Future<void> _write(List<FieldRecord> items) async {
     final f = await _file();
+    await f.parent.create(recursive: true);
     final tmp = File('${f.path}.tmp');
     final json = jsonEncode(items.map((e) => e.toJson()).toList());
     await tmp.writeAsString(encrypt ? await Secure.encrypt(json) : json, flush: true);

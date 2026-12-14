@@ -3,10 +3,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
-import 'package:path_provider/path_provider.dart';
 
 import '../data/secure.dart';
 import '../data/storage.dart';
+import '../data/app_dirs.dart';
 
 /// Вид работы в журнале.
 enum WorkKind { tillage, sowing, fertilizer, spraying, harvest, other }
@@ -379,7 +379,7 @@ class AgroStore {
   static final changed = ValueNotifier<int>(0);
 
   static Future<File> _file() async {
-    final dir = await getApplicationDocumentsDirectory();
+    final dir = await AppDirs.data();
     return File('${dir.path}${Platform.pathSeparator}agro.json');
   }
 

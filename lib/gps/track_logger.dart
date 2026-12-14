@@ -4,9 +4,9 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
-import 'package:path_provider/path_provider.dart';
 
 import 'position.dart';
+import '../data/app_dirs.dart';
 
 class TrackPoint {
   final DateTime t;
@@ -59,7 +59,7 @@ class TrackLogger {
   String vehicle = '';
 
   static Future<Directory> dir() async {
-    final d = await getApplicationDocumentsDirectory();
+    final d = await AppDirs.data();
     final t = Directory('${d.path}${Platform.pathSeparator}tracks');
     await t.create(recursive: true);
     return t;

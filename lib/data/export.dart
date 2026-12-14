@@ -10,6 +10,7 @@ import 'package:share_plus/share_plus.dart';
 import 'shapefile.dart';
 import 'storage.dart';
 import 'xlsx.dart';
+import 'app_dirs.dart';
 
 enum ExportFormat { xlsx, kml, kmz, geojson, csv, gpx, shp, dxf }
 
@@ -218,9 +219,7 @@ Future<String?> exportFields(List<FieldRecord> fields, ExportFormat fmt) async {
   final bytes = fmt == ExportFormat.xlsx ? await fieldsXlsx(fields) : _encode(fields, fmt);
 
   if (isDesktop) {
-    final docs = await getApplicationDocumentsDirectory();
-    final dir = Directory('${docs.path}${Platform.pathSeparator}FieldMeasure');
-    await dir.create(recursive: true);
+    final dir = await AppDirs.userFiles();
     final stamp = DateTime.now().toIso8601String().substring(0, 19).replaceAll(':', '-');
     final file = File('${dir.path}${Platform.pathSeparator}${base}_$stamp.${fmt.ext}');
     await file.writeAsBytes(bytes);
