@@ -335,54 +335,6 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
     });
   }
 
-  double _nudgeStep = 1;
-
-  /// Сдвиг выбранной точки на [e]/[n] метров.
-  void _nudgeSelected(double e, double n) {
-    final i = _selected;
-    if (i == null || i >= _pts.length) return;
-    setState(() {
-      _push();
-      _pts[i] = ShiftedLayer.shift(_pts[i], e, n);
-    });
-  }
-
-  Widget _nudgePad() {
-    final a = Agro.of(context);
-    Widget b(IconData ic, double e, double n) => IconButton.filledTonal(
-          visualDensity: VisualDensity.compact,
-          onPressed: () => _nudgeSelected(e * _nudgeStep, n * _nudgeStep),
-          icon: Icon(ic),
-        );
-    return Container(
-      margin: const EdgeInsets.only(bottom: 4),
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(border: Border.all(color: a.panelBorder), borderRadius: BorderRadius.circular(12)),
-      child: Row(mainAxisSize: MainAxisSize.min, children: [
-        Column(mainAxisSize: MainAxisSize.min, children: [
-          b(Icons.keyboard_arrow_up, 0, 1),
-          Row(mainAxisSize: MainAxisSize.min, children: [
-            b(Icons.keyboard_arrow_left, -1, 0),
-            const SizedBox(width: 30),
-            b(Icons.keyboard_arrow_right, 1, 0),
-          ]),
-          b(Icons.keyboard_arrow_down, 0, -1),
-        ]),
-        const SizedBox(width: 6),
-        Column(mainAxisSize: MainAxisSize.min, children: [
-          Text('Сдвиг точки', style: TextStyle(color: a.onMapPanel, fontSize: 12)),
-          for (final st in [0.2, 1.0, 5.0])
-            ChoiceChip(
-              visualDensity: VisualDensity.compact,
-              label: Text('${st == 0.2 ? '0,2' : st.toStringAsFixed(0)} м'),
-              selected: _nudgeStep == st,
-              onSelected: (_) => setState(() => _nudgeStep = st),
-            ),
-        ]),
-      ]),
-    );
-  }
-
   /// Для полей из нескольких частей: какую часть сейчас править.
   Widget _partSwitcher() {
     final e = _editing!;
@@ -1257,7 +1209,6 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
               setState(() {
                 _selected = i;
                 _selHole = null;
-                _cardOpen = true;
               });
             },
             // долгое нажатие и вести — надёжное перетаскивание, даже если карта перехватывает жест
@@ -1701,7 +1652,6 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
                 ],
                 if (_pts.length >= 5 && !_recording) btn(Icons.auto_fix_high, 'Обработать трек', _trackTools),
                 if (_selected != null) ...[
-                  _nudgePad(),
                   btn(Icons.remove_circle_outline, 'Удалить точку', _removeSelected),
                   btn(Icons.center_focus_strong, 'В центр карты', _moveSelectedToCenter),
                 ],
