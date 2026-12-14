@@ -457,7 +457,7 @@ class _PricesScreenState extends State<PricesScreen> with SafeSetState {
               ),
               const SectionHeader('Валюта', icon: Icons.currency_exchange),
               Wrap(spacing: 8, children: [
-                for (final c in ['₸', '₽', '\$', '€'])
+                for (final c in ['₽', '₸', '\$', '€'])
                   ChoiceChip(
                     label: Text(c),
                     selected: widget.settings.currency == c,

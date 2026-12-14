@@ -72,6 +72,8 @@ class FieldRecord {
   DateTime? deletedAt; // в корзине
   List<FieldPart> parts; // дополнительные части (объединённые поля)
   String parentId; // загонка: id поля, к которому она относится
+  bool hidden; // не показывать на карте (остаётся в списке)
+  List<Map<String, dynamic>> mergedFrom; // исходные поля объединения — для разъединения
 
   FieldRecord({
     required this.id,
@@ -96,7 +98,10 @@ class FieldRecord {
     this.deletedAt,
     List<FieldPart>? parts,
     this.parentId = '',
+    this.hidden = false,
+    List<Map<String, dynamic>>? mergedFrom,
   })  : parts = parts ?? [],
+        mergedFrom = mergedFrom ?? [],
         updated = updated ?? created,
         photos = photos ?? [],
         holes = holes ?? [],
@@ -154,6 +159,19 @@ class FieldRecord {
   /// Загонка, выделенная из поля.
   bool get isStrip => parentId.isNotEmpty;
 
+  /// Поле получено объединением и может быть разъединено.
+  bool get canUnmerge => mergedFrom.isNotEmpty;
+
+  /// Все фото записи, включая фото исходных полей объединения.
+  Iterable<String> get allPhotoRefs sync* {
+    yield* photos;
+    for (final m in mergedFrom) {
+      try {
+        yield* FieldRecord.fromJson(m).allPhotoRefs;
+      } catch (_) {}
+    }
+  }
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
@@ -174,6 +192,8 @@ class FieldRecord {
         'deletedAt': deletedAt?.toIso8601String(),
         'parts': parts.map((p) => p.toJson()).toList(),
         if (parentId.isNotEmpty) 'parent': parentId,
+        if (hidden) 'hidden': true,
+        if (mergedFrom.isNotEmpty) 'merged': mergedFrom,
         'created': created.toIso8601String(),
         'updated': updated.toIso8601String(),
         'points': points.map((p) => [p.latitude, p.longitude]).toList(),
@@ -204,6 +224,8 @@ class FieldRecord {
         deletedAt: j['deletedAt'] == null ? null : DateTime.parse(j['deletedAt'] as String),
         parts: ((j['parts'] ?? []) as List).map((e) => FieldPart.fromJson((e as Map).cast<String, dynamic>())).toList(),
         parentId: (j['parent'] ?? '') as String,
+        hidden: (j['hidden'] ?? false) as bool,
+        mergedFrom: [for (final m in (j['merged'] ?? const []) as List) (m as Map).cast<String, dynamic>()],
         created: DateTime.parse(j['created'] as String),
         updated: j['updated'] == null ? null : DateTime.parse(j['updated'] as String),
         points: (j['points'] as List)
@@ -353,15 +375,49 @@ class FieldStore {
 
   /// Удалить навсегда.
   static Future<void> purge(Set<String> ids) async {
-    final gone = (await loadAll()).where((e) => ids.contains(e.id)).toList();
+    final all = await loadAll();
+    final gone = all.where((e) => ids.contains(e.id)).toList();
+    // фото, на которые ссылаются оставшиеся записи (копии, объединённые поля), не удаляем
+    final keep = {for (final e in all) if (!ids.contains(e.id)) ...e.allPhotoRefs};
     await _modify((all) => all.removeWhere((e) => ids.contains(e.id)));
     for (final g in gone) {
-      for (final p in g.photos) {
+      for (final p in g.allPhotoRefs) {
+        if (keep.contains(p)) continue;
         try {
           await File(p).delete();
         } catch (_) {}
       }
     }
+  }
+
+  /// Разъединение: исходные поля возвращаются (из корзины или из сохранённой копии),
+  /// объединённое поле уходит в корзину. Возвращает число восстановленных полей.
+  static Future<int> unmerge(FieldRecord merged) async {
+    var n = 0;
+    await _modify((all) {
+      final idx = {for (var i = 0; i < all.length; i++) all[i].id: i};
+      for (final m in merged.mergedFrom) {
+        final FieldRecord src;
+        try {
+          src = FieldRecord.fromJson(m);
+        } catch (_) {
+          continue;
+        }
+        src.deletedAt = null;
+        src.updated = DateTime.now();
+        final i = idx[src.id];
+        if (i != null) {
+          all[i] = src;
+        } else {
+          all.add(src);
+        }
+        n++;
+      }
+      for (final e in all) {
+        if (e.id == merged.id) e.deletedAt = DateTime.now();
+      }
+    });
+    return n;
   }
 
   static int _seq = 0;
@@ -459,6 +515,11 @@ class AppSettings {
   Map<String, List<double>> layerOffsets = {}; // сдвиг слоёв карты: ключ слоя → [восток, север] м
   // Fort Monitor
   bool fortEnabled = false;
+  // обновления с GitHub
+  bool updateAuto = true;
+  String updateRepo = '';
+  int updateLastCheck = 0;
+  String updateSkip = ''; // версия, которую пользователь решил пропустить
   String fortUrl = 'https://fort.mbk.company';
   String fortLogin = '';
   bool fortUtc = true;
@@ -493,7 +554,7 @@ class AppSettings {
   String cloudFolder = 'ZamerPoley';
   int cloudAutoDays = 0; // 0 — выкл, 1 — ежедневно, 7 — еженедельно
   String cloudLast = ''; // время последней копии в облако
-  String currency = '₸';
+  String currency = '₽';
   int ndviCloudMax = 40; // макс. облачность снимка, %
   // интерфейс
   bool cabMode = false; // режим «кабина»: крупные кнопки и точки
@@ -563,6 +624,10 @@ class AppSettings {
         'fortUtc': fortUtc,
         'fortShowOnMap': fortShowOnMap,
         'fortShowZones': fortShowZones,
+        'updateAuto': updateAuto,
+        'updateRepo': updateRepo,
+        'updateLastCheck': updateLastCheck,
+        'updateSkip': updateSkip,
         'fortRefreshSec': fortRefreshSec,
         'fortStopMinutes': fortStopMinutes,
         'fortVehicles': fortVehicles.map((e) => e.toJson()).toList(),
@@ -674,6 +739,10 @@ class AppSettings {
     fortUtc = v('fortUtc', fortUtc);
     fortShowOnMap = v('fortShowOnMap', fortShowOnMap);
     fortShowZones = v('fortShowZones', fortShowZones);
+    updateAuto = v('updateAuto', updateAuto);
+    updateRepo = v('updateRepo', updateRepo);
+    updateLastCheck = v('updateLastCheck', updateLastCheck);
+    updateSkip = v('updateSkip', updateSkip);
     fortRefreshSec = v('fortRefreshSec', fortRefreshSec);
     fortStopMinutes = v('fortStopMinutes', fortStopMinutes);
     final fv = j['fortVehicles'];

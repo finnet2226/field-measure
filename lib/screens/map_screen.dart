@@ -27,6 +27,7 @@ import '../map/layers.dart';
 import '../map/shifted_layer.dart';
 import '../map/tiles.dart';
 import '../ui/theme.dart';
+import '../ui/drop_handle.dart';
 import '../ui/widgets.dart';
 import 'cadastre_screens.dart';
 import 'fort_screen.dart';
@@ -64,7 +65,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
   String _layerSig = '';
   List<FieldRecord> _saved = [];
 
-  Mode _mode = Mode.draw;
+  Mode _mode = Mode.view; // по умолчанию «Обзор»: касание карты ничего не рисует
   MeasureType _kind = MeasureType.area;
   final List<LatLng> _pts = [];
   final List<List<LatLng>> _holes = [];
@@ -426,6 +427,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
 
   void _cancelEditing() {
     setState(() {
+      _mode = Mode.view;
       _editing = null;
       _pts.clear();
       _holes.clear();
@@ -712,6 +714,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
           .where((f) =>
               f.id != _editing?.id &&
               !f.archived &&
+              (!f.hidden || f.id == _picked?.id) &&
               (!_s.mapCurrentSeasonOnly || f.season == _s.currentSeason))
           .toList()
       : <FieldRecord>[];
@@ -831,6 +834,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
       _history.clear();
       _editing = null;
       _selected = null;
+      _mode = Mode.view; // после сохранения — обратно в «Обзор»
     });
     if (mounted) toast(context, 'Сохранено: ${res.name}');
   }
@@ -1063,6 +1067,29 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
                   value: _s.showSavedOnMap,
                   onChanged: (v) => upd(() => _s.showSavedOnMap = v),
                 ),
+                if (_saved.any((f) => f.hidden && !f.archived))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Row(children: [
+                      Expanded(
+                        child: Text('Скрыто участков: ${_saved.where((f) => f.hidden && !f.archived).length}',
+                            style: const TextStyle(fontSize: 13)),
+                      ),
+                      TextButton.icon(
+                        icon: const Icon(Icons.visibility, size: 18),
+                        label: const Text('Показать все'),
+                        onPressed: () async {
+                          final list = _saved.where((f) => f.hidden).toList();
+                          for (final f in list) {
+                            f.hidden = false;
+                          }
+                          await FieldStore.upsertAll(list);
+                          await _reloadSaved();
+                          upd(() {});
+                        },
+                      ),
+                    ]),
+                  ),
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text('Только сезон ${_s.currentSeason}'),
@@ -1093,6 +1120,29 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
                   value: _s.miniMap,
                   onChanged: (v) => upd(() => _s.miniMap = v),
                 ),
+                if (_s.fortEnabled) ...[
+                  const SizedBox(height: 8),
+                  Text('Fort Monitor', style: t),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Геозоны'),
+                    value: _s.fortShowZones,
+                    onChanged: (v) {
+                      upd(() => _s.fortShowZones = v);
+                      if (v) {
+                        FortService.instance.loadZones();
+                      } else {
+                        FortService.instance.zones.value = [];
+                      }
+                    },
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Техника'),
+                    value: _s.fortShowOnMap,
+                    onChanged: (v) => upd(() => _s.fortShowOnMap = v),
+                  ),
+                ],
                 const SizedBox(height: 8),
                 OutlinedButton.icon(
                   onPressed: () {
@@ -1195,14 +1245,17 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
           height: _s.cabMode ? 56.0 : 38.0,
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
+            // 1-е касание — выбрать точку (появляется капля для точного сдвига), 2-е — удалить
             onTap: () {
-              if (i == 0 && _kind == MeasureType.area && _pts.length >= 3 && _selected == null) {
+              if (sel) {
                 _haptic(true);
-                _save();
+                _removeSelected();
+                toast(context, 'Точка удалена · вернуть: ↶');
                 return;
               }
+              _haptic();
               setState(() {
-                _selected = sel ? null : i;
+                _selected = i;
                 _selHole = null;
                 _cardOpen = true;
               });
@@ -1301,11 +1354,20 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
             height: 34,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: () => setState(() {
-                _selHole = sel ? null : (h, v);
-                _selected = null;
-                _cardOpen = true;
-              }),
+              onTap: () {
+                if (sel) {
+                  _haptic(true);
+                  _removeHolePoint();
+                  toast(context, 'Точка выреза удалена · вернуть: ↶');
+                  return;
+                }
+                _haptic();
+                setState(() {
+                  _selHole = (h, v);
+                  _selected = null;
+                  _cardOpen = true;
+                });
+              },
               onPanStart: (_) => setState(() {
                 _push();
                 _dragHole = (h, v);
@@ -1335,7 +1397,68 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
         }
       }
     }
+    // капля под выбранной точкой: тянуть за неё — палец не закрывает точку
+    final si = _selected;
+    if (si != null && si < _pts.length && !_holeMode) {
+      out.add(_dropHandle(_pts[si], () {
+        _push();
+        _dragIndex = si;
+      }, (ll) => _pts[si] = ll, () {
+        final others = [for (var k = 0; k < _pts.length; k++) if (k != si) _pts[k]];
+        _pts[si] = _snap(_pts[si], extra: others);
+        _dragIndex = null;
+      }));
+    }
+    final sh = _selHole;
+    if (sh != null && sh.$1 < _holes.length && sh.$2 < _holes[sh.$1].length && !_holeMode) {
+      out.add(_dropHandle(_holes[sh.$1][sh.$2], () {
+        _push();
+        _dragHole = sh;
+      }, (ll) => _holes[sh.$1][sh.$2] = ll, () => _dragHole = null));
+    }
     return out;
+  }
+
+  // перетаскивание капли: сдвиг между пальцем и точкой постоянный
+  LatLng? _dropStartFinger, _dropStartPoint;
+  bool _dropActive = false;
+
+  Marker _dropHandle(LatLng p, VoidCallback start, void Function(LatLng) move, VoidCallback end) {
+    final k = _s.cabMode ? 1.35 : 1.0;
+    void finish() {
+      if (!_dropActive) return;
+      _dropActive = false;
+      setState(end);
+      _haptic();
+    }
+
+    return Marker(
+      point: p,
+      width: 56 * k,
+      height: 104 * k,
+      alignment: Alignment.bottomCenter, // острие капли — ровно в точке, тело ниже
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onPanStart: (d) {
+          final f = _globalToLatLng(d.globalPosition);
+          if (f == null) return;
+          _dropStartFinger = f;
+          _dropStartPoint = p;
+          _dropActive = true;
+          _haptic();
+          setState(start);
+        },
+        onPanUpdate: (d) {
+          final f = _globalToLatLng(d.globalPosition), f0 = _dropStartFinger, p0 = _dropStartPoint;
+          if (f == null || f0 == null || p0 == null) return;
+          final ll = LatLng(p0.latitude + f.latitude - f0.latitude, p0.longitude + f.longitude - f0.longitude);
+          setState(() => move(ll));
+        },
+        onPanEnd: (_) => finish(),
+        onPanCancel: finish,
+        child: CustomPaint(painter: DropHandlePainter(Agro.of(context).gold, k)),
+      ),
+    );
   }
 
   void _removeHolePoint() {

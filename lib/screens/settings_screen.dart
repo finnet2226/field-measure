@@ -16,10 +16,12 @@ import '../map/tiles.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import '../geo/coords.dart';
+import '../version.dart';
 import 'gps_average_dialog.dart';
 import 'lock_screen.dart';
 import 'services_settings.dart';
 import 'trash_screen.dart';
+import 'update_screen.dart';
 
 /// Настройки: список разделов → страница раздела. Всё сохраняется сразу.
 class SettingsScreen extends StatelessWidget {
@@ -67,13 +69,15 @@ class SettingsScreen extends StatelessWidget {
           item(Icons.layers, 'Свои слои карты', 'Снимки с дрона, WMS, XYZ', () => _Page('Свои слои карты', s, _layers)),
           item(Icons.download_for_offline, 'Офлайн-карты', 'Кэш тайлов', () => _Page('Офлайн-карты', s, _offline)),
           item(Icons.lock, 'Защита', s.lockEnabled ? 'PIN включён' : 'PIN, отпечаток, шифрование', () => _Page('Защита', s, _security)),
+          item(Icons.system_update, 'Обновление', 'Новая версия с GitHub: проверить, скачать, установить',
+              () => UpdatePage(settings: s)),
           item(Icons.backup, 'Резервная копия и корзина', 'Сохранить и восстановить все данные', () => _Page('Резервная копия', s, _backup)),
           const SizedBox(height: 12),
           Center(
             child: Column(children: [
               ClipRRect(borderRadius: BorderRadius.circular(16), child: Image.asset('assets/logo_round.png', width: 72)),
               const SizedBox(height: 6),
-              const Text('Замер полей · версия 4.6.1', style: TextStyle(fontWeight: FontWeight.w600)),
+              Text('Замер полей · версия $appVersion', style: const TextStyle(fontWeight: FontWeight.w600)),
               const SizedBox(height: 2),
               Text('Разработано К(Ф)Х Осёнов', style: TextStyle(color: Agro.of(context).muted)),
             ]),

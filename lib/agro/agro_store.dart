@@ -101,16 +101,36 @@ class HarvestLoad {
   DateTime date;
   double netKg; // физический вес нетто
   double creditKg; // зачётный вес (после подработки: влажность, сорность)
+  double areaHa; // площадь, убранная под этот рейс / за этот день (0 — не указана)
   String note;
-  HarvestLoad({required this.date, this.netKg = 0, this.creditKg = 0, this.note = ''});
+  HarvestLoad({required this.date, this.netKg = 0, this.creditKg = 0, this.areaHa = 0, this.note = ''});
 
-  Map<String, dynamic> toJson() => {'date': date.toIso8601String(), 'net': netKg, 'credit': creditKg, 'note': note};
+  double get kg => creditKg > 0 ? creditKg : netKg;
+
+  Map<String, dynamic> toJson() => {
+        'date': date.toIso8601String(),
+        'net': netKg,
+        'credit': creditKg,
+        if (areaHa > 0) 'ha': areaHa,
+        'note': note,
+      };
   factory HarvestLoad.fromJson(Map<String, dynamic> j) => HarvestLoad(
         date: DateTime.tryParse('${j['date']}') ?? DateTime.now(),
         netKg: ((j['net'] ?? 0) as num).toDouble(),
         creditKg: ((j['credit'] ?? 0) as num).toDouble(),
+        areaHa: ((j['ha'] ?? 0) as num).toDouble(),
         note: '${j['note'] ?? ''}',
       );
+}
+
+/// Способ учёта урожая.
+enum HarvestMode {
+  fact('По факту'), // убранная площадь + валовой сбор, кг
+  loads('По рейсам'), // рейсы с весовой (зачётный вес), площадь — по рейсам или вся
+  manual('Вручную'); // урожайность, ц/га
+
+  final String title;
+  const HarvestMode(this.title);
 }
 
 /// Урожай поля за сезон.
@@ -120,8 +140,10 @@ class Harvest {
   String season;
   String crop;
   List<HarvestLoad> loads;
-  double? manualYield; // ц/га — если введена вручную
-  double? areaHa; // убранная площадь (если отличается от площади поля)
+  double? manualYield; // ц/га — режим «вручную»
+  double? areaHa; // фактически убранная площадь, га
+  double? grossKg; // валовой сбор с убранной площади, кг — режим «по факту»
+  HarvestMode mode;
 
   Harvest({
     required this.fieldId,
@@ -131,26 +153,68 @@ class Harvest {
     List<HarvestLoad>? loads,
     this.manualYield,
     this.areaHa,
-  }) : loads = loads ?? [];
+    this.grossKg,
+    HarvestMode? mode,
+  })  : loads = loads ?? [],
+        mode = mode ??
+            (manualYield != null
+                ? HarvestMode.manual
+                : (grossKg == null && (loads?.isNotEmpty ?? false)) ? HarvestMode.loads : HarvestMode.fact);
 
-  double get creditKg => loads.fold<double>(0, (a, l) => a + (l.creditKg > 0 ? l.creditKg : l.netKg));
+  double get creditKg => loads.fold<double>(0, (a, l) => a + l.kg);
   double get netKg => loads.fold<double>(0, (a, l) => a + l.netKg);
+  double get loadsHa => loads.fold<double>(0, (a, l) => a + l.areaHa);
 
-  /// Урожайность, ц/га: введённая вручную или по зачётному весу.
-  double? yieldCha(double fieldAreaHa) {
-    if (manualYield != null) return manualYield;
-    final a = (areaHa ?? 0) > 0 ? areaHa! : fieldAreaHa;
-    if (a <= 0 || creditKg <= 0) return null;
-    return creditKg / 100 / a;
+  bool get isEmpty => switch (mode) {
+        HarvestMode.manual => manualYield == null,
+        HarvestMode.fact => (grossKg ?? 0) <= 0 && (areaHa ?? 0) <= 0,
+        HarvestMode.loads => loads.isEmpty,
+      };
+
+  /// Фактически убранная площадь, га (null — не известна).
+  double? harvestedHa(double fieldAreaHa) {
+    if ((areaHa ?? 0) > 0) return areaHa;
+    if (mode == HarvestMode.loads) return loadsHa > 0 ? loadsHa : (fieldAreaHa > 0 ? fieldAreaHa : null);
+    if (mode == HarvestMode.manual) return fieldAreaHa > 0 ? fieldAreaHa : null;
+    return null; // «по факту» без площади урожайность не считается
   }
 
-  /// Валовой сбор, т.
+  /// Собрано, кг (по выбранному способу).
+  double get collectedKg => switch (mode) {
+        HarvestMode.fact => grossKg ?? 0,
+        HarvestMode.loads => creditKg,
+        HarvestMode.manual => 0,
+      };
+
+  /// Урожайность, ц/га = собрано, кг / 100 / убранная площадь, га.
+  double? yieldCha(double fieldAreaHa) {
+    if (mode == HarvestMode.manual) return manualYield;
+    final a = harvestedHa(fieldAreaHa);
+    final kg = collectedKg;
+    if (a == null || a <= 0 || kg <= 0) return null;
+    return kg / 100 / a;
+  }
+
+  /// Валовой сбор, т (фактически собранный).
   double grossT(double fieldAreaHa) {
-    if (manualYield != null) {
-      final a = (areaHa ?? 0) > 0 ? areaHa! : fieldAreaHa;
-      return manualYield! * a / 10;
+    if (mode == HarvestMode.manual) {
+      final a = harvestedHa(fieldAreaHa) ?? 0;
+      return (manualYield ?? 0) * a / 10;
     }
-    return creditKg / 1000;
+    return collectedKg / 1000;
+  }
+
+  /// Неубранный остаток поля, га (0 — убрано всё).
+  double leftHa(double fieldAreaHa) {
+    final a = harvestedHa(fieldAreaHa);
+    if (a == null) return fieldAreaHa;
+    return (fieldAreaHa - a).clamp(0, double.infinity).toDouble();
+  }
+
+  /// Ожидаемый валовой сбор со всего поля при текущей урожайности, т.
+  double? forecastFieldT(double fieldAreaHa) {
+    final y = yieldCha(fieldAreaHa);
+    return y == null ? null : y * fieldAreaHa / 10;
   }
 
   Map<String, dynamic> toJson() => {
@@ -161,6 +225,8 @@ class Harvest {
         'loads': loads.map((e) => e.toJson()).toList(),
         'manualYield': manualYield,
         'areaHa': areaHa,
+        'grossKg': grossKg,
+        'mode': mode.name,
       };
 
   factory Harvest.fromJson(Map<String, dynamic> j) => Harvest(
@@ -171,6 +237,8 @@ class Harvest {
         loads: ((j['loads'] ?? []) as List).whereType<Map>().map((e) => HarvestLoad.fromJson(e.cast<String, dynamic>())).toList(),
         manualYield: (j['manualYield'] as num?)?.toDouble(),
         areaHa: (j['areaHa'] as num?)?.toDouble(),
+        grossKg: (j['grossKg'] as num?)?.toDouble(),
+        mode: HarvestMode.values.where((m) => m.name == j['mode']).firstOrNull,
       );
 }
 

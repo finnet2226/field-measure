@@ -52,7 +52,7 @@ class _AgroScreenState extends State<AgroScreen> with SafeSetState {
       final h = d.harvests[x.id];
       final y = h?.yieldCha(haOf(x));
       if (y == null) continue;
-      final a = (h!.areaHa ?? 0) > 0 ? h.areaHa! : haOf(x);
+      final a = h!.harvestedHa(haOf(x)) ?? haOf(x);
       w += a;
       g += y * a;
     }

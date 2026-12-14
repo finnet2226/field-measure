@@ -15,6 +15,7 @@ import '../../data/storage.dart';
 import '../../ui/theme.dart';
 import '../../ui/widgets.dart';
 import 'agro_common.dart';
+import 'index_help.dart';
 
 /// Спутниковый мониторинг: список полей с последним NDVI.
 class NdviFieldsScreen extends StatefulWidget {
@@ -50,7 +51,9 @@ class _NdviFieldsScreenState extends State<NdviFieldsScreen> with SafeSetState {
   Widget build(BuildContext context) {
     final a = Agro.of(context);
     return Scaffold(
-      appBar: AppBar(title: Text('Спутник NDVI · ${widget.settings.currentSeason}')),
+      appBar: AppBar(title: Text('Спутник NDVI · ${widget.settings.currentSeason}'), actions: [
+        IconButton(icon: const Icon(Icons.help_outline), tooltip: 'Что означают индексы', onPressed: () => showIndexHelp(context)),
+      ]),
       body: AgroBackground(
         child: _d == null
             ? const Center(child: CircularProgressIndicator())
@@ -329,7 +332,10 @@ class _NdviScreenState extends State<NdviScreen> with SafeSetState {
     return Scaffold(
       appBar: AppBar(
         title: Text('NDVI: ${f.name}'),
-        actions: [IconButton(onPressed: _busy ? null : _refresh, icon: const Icon(Icons.refresh), tooltip: 'Обновить')],
+        actions: [
+          IconButton(icon: const Icon(Icons.help_outline), tooltip: 'Что означают индексы', onPressed: () => showIndexHelp(context, _idx)),
+          IconButton(onPressed: _busy ? null : _refresh, icon: const Icon(Icons.refresh), tooltip: 'Обновить'),
+        ],
       ),
       body: ListView(padding: const EdgeInsets.all(12), children: [
         if (_busy) const LinearProgressIndicator(),
@@ -348,7 +354,16 @@ class _NdviScreenState extends State<NdviScreen> with SafeSetState {
             ),
           Text(_cdse ? 'Copernicus' : 'Planetary Computer', style: TextStyle(color: Agro.of(context).muted, fontSize: 12)),
         ]),
-        Text(_idx.hint, style: TextStyle(color: Agro.of(context).muted, fontSize: 12)),
+        InkWell(
+          onTap: () => showIndexHelp(context, _idx),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(children: [
+              Expanded(child: Text(_idx.hint, style: TextStyle(color: Agro.of(context).muted, fontSize: 12))),
+              Text('Как читать ›', style: TextStyle(color: Agro.of(context).gold, fontSize: 12, fontWeight: FontWeight.w600)),
+            ]),
+          ),
+        ),
         const SizedBox(height: 6),
         MiniMap(
           key: ValueKey('${cur?.item}_${_showRgb}_${z?.k}_${_idx.name}_${_cdseImg?.length}'),

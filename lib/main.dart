@@ -19,6 +19,7 @@ import 'screens/lock_screen.dart';
 import 'screens/map_screen.dart';
 import 'screens/settings_screen.dart';
 import 'screens/tools_screen.dart';
+import 'screens/update_screen.dart';
 import 'ui/theme.dart';
 
 Future<void> main() async {
@@ -183,7 +184,9 @@ class HomeShell extends StatelessWidget {
           SettingsScreen(settings: settings),
           settings.agroTab ? AgroScreen(settings: settings) : const SizedBox.shrink(),
         ]);
-        return PopScope(
+        return UpdateWatcher(
+          settings: settings,
+          child: PopScope(
           canPop: tab == 0,
           onPopInvokedWithResult: (didPop, _) {
             if (!didPop) AppBus.tab.value = 0;
@@ -229,6 +232,7 @@ class HomeShell extends StatelessWidget {
                     ],
                   ),
                 ),
+          ),
         );
       },
     );

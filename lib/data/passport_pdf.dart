@@ -266,7 +266,9 @@ Future<Uint8List> fieldPassportPdf(FieldRecord f, List<FieldRecord> all, AppSett
         _h('Урожай'),
         _kv('Урожайность', harvest.yieldCha(ha) == null ? '—' : '${harvest.yieldCha(ha)!.toStringAsFixed(1)} ц/га'),
         _kv('Валовой сбор', '${harvest.grossT(ha).toStringAsFixed(2)} т'),
-        if (harvest.loads.isNotEmpty)
+        if (harvest.harvestedHa(ha) != null)
+          _kv('Убрано', '${harvest.harvestedHa(ha)!.toStringAsFixed(2)} из ${ha.toStringAsFixed(2)} га · ${harvest.mode.title.toLowerCase()}'),
+        if (harvest.mode == HarvestMode.loads && harvest.loads.isNotEmpty)
           _kv('Рейсов', '${harvest.loads.length}, зачётный вес ${(harvest.creditKg / 1000).toStringAsFixed(3)} т'),
       ],
       if (ndvi.isNotEmpty) ...[

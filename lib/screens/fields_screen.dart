@@ -6,6 +6,7 @@ import '../data/importers.dart';
 import '../data/storage.dart';
 import '../data/units.dart';
 import '../geo/geom_ops.dart';
+import '../ui/field_thumb.dart';
 import '../ui/widgets.dart';
 import 'record_editor.dart';
 import 'trash_screen.dart';
@@ -246,6 +247,12 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
       case 'show':
         AppBus.showOnMap(FieldAction(list));
         return;
+      case 'hideMap':
+        await _setHidden(list, true);
+        _toast('Скрыто на карте: ${list.length}');
+      case 'showMap':
+        await _setHidden(list, false);
+        _toast('Показано на карте: ${list.length}');
       case 'merge':
         final areas = list.where((e) => e.type == MeasureType.area).toList();
         if (areas.length < 2) {
@@ -360,6 +367,9 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
       ..['id'] = FieldStore.newId()
       ..['name'] = '${first.name} (объединено)'
       ..['lineage'] = null
+      ..['parent'] = null
+      ..['hidden'] = false
+      ..['merged'] = [for (final a in areas) a.toJson()]
       ..['updated'] = DateTime.now().toIso8601String();
     final r = FieldRecord.fromJson(j)
       ..points = res.first.outer
@@ -413,13 +423,15 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
       selected: checked,
       leading: selecting
           ? Checkbox(value: checked, onChanged: (_) => setState(() => checked ? _sel.remove(f.id) : _sel.add(f.id)))
-          : Icon(_icon(f.type), color: Color(f.color), shadows: const [Shadow(blurRadius: 2)]),
-      title: Text(f.name),
+          : FieldThumb(f, dimmed: f.hidden),
+      title: Text(f.name, style: f.hidden ? const TextStyle(color: Colors.grey) : null),
       subtitle: Text('$val\n'
           '${f.season.isEmpty ? '' : '🗓 ${f.season} · '}'
           '${!_grouped && f.group.isNotEmpty ? '📁 ${f.group} · ' : ''}'
           '${d.day.toString().padLeft(2, '0')}.${d.month.toString().padLeft(2, '0')}.${d.year}'
-          '${f.photos.isNotEmpty ? ' · 📷 ${f.photos.length}' : ''}'),
+          '${f.photos.isNotEmpty ? ' · 📷 ${f.photos.length}' : ''}'
+          '${f.hidden ? ' · скрыт на карте' : ''}'
+          '${f.canUnmerge ? ' · объединено из ${f.mergedFrom.length}' : ''}'),
       isThreeLine: true,
       onLongPress: () => setState(() => checked ? _sel.remove(f.id) : _sel.add(f.id)),
       onTap: selecting
@@ -427,9 +439,18 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
           : () => AppBus.showOnMap(FieldAction([f])),
       trailing: selecting
           ? null
-          : PopupMenuButton<String>(
+          : Row(mainAxisSize: MainAxisSize.min, children: [
+            IconButton(
+              tooltip: f.hidden ? 'Показывать на карте' : 'Скрыть на карте',
+              visualDensity: VisualDensity.compact,
+              icon: Icon(f.hidden ? Icons.visibility_off : Icons.visibility_outlined, size: 20),
+              onPressed: () => _setHidden([f], !f.hidden),
+            ),
+            PopupMenuButton<String>(
               onSelected: (v) {
                 switch (v) {
+                  case 'unmerge':
+                    _unmerge(f);
                   case 'show':
                     AppBus.showOnMap(FieldAction([f]));
                   case 'edit':
@@ -447,9 +468,41 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
                 const PopupMenuItem(
                     value: 'card', child: Text('Карточка: группа, сезон, фото, высоты, загонки')),
                 const PopupMenuItem(value: 'export', child: Text('Экспорт')),
+                if (f.canUnmerge)
+                  PopupMenuItem(value: 'unmerge', child: Text('Разъединить на ${f.mergedFrom.length} исходных')),
               ],
             ),
+          ]),
     );
+  }
+
+  Future<void> _setHidden(List<FieldRecord> list, bool hidden) async {
+    for (final r in list) {
+      r.hidden = hidden;
+    }
+    await FieldStore.upsertAll(list);
+    AppBus.changed();
+    await _reload();
+  }
+
+  Future<void> _unmerge(FieldRecord f) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Разъединить поле?'),
+        content: Text('Вернутся исходные поля (${f.mergedFrom.length} шт.) в том виде, как до объединения. '
+            '«${f.name}» уйдёт в корзину, его можно будет восстановить.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Разъединить')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final n = await FieldStore.unmerge(f);
+    _toast('Возвращено полей: $n');
+    AppBus.changed();
+    await _reload();
   }
 
   /// Поле и под ним — раскрывающийся список его загонок.
@@ -557,6 +610,8 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
                       const PopupMenuItem(value: 'copy', child: Text('Копировать в новый сезон…')),
                       PopupMenuItem(value: 'archive', child: Text(_archive ? 'Вернуть из архива' : 'В архив')),
                       const PopupMenuItem(value: 'export', child: Text('Экспорт…')),
+                      const PopupMenuItem(value: 'hideMap', child: Text('Скрыть на карте')),
+                      const PopupMenuItem(value: 'showMap', child: Text('Показывать на карте')),
                       const PopupMenuItem(value: 'merge', child: Text('Объединить поля в одно')),
                       const PopupMenuItem(value: 'delete', child: Text('Удалить в корзину')),
                     ],
