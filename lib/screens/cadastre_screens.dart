@@ -11,23 +11,31 @@ import '../geo/geom_ops.dart';
 import '../geo/measure.dart';
 import '../map/bool_layer.dart';
 import '../map/layers.dart';
+import '../ui/theme.dart';
 import '../ui/widgets.dart';
 
 /// Поиск участка по кадастровому номеру (НСПД).
 class CadastreSearchScreen extends StatefulWidget {
   final AppSettings settings;
   final List<FieldRecord> saved;
-  const CadastreSearchScreen({super.key, required this.settings, required this.saved});
+  final String initialQuery; // номер из общего поиска — искать сразу
+  const CadastreSearchScreen({super.key, required this.settings, required this.saved, this.initialQuery = ''});
 
   @override
   State<CadastreSearchScreen> createState() => _CadastreSearchScreenState();
 }
 
 class _CadastreSearchScreenState extends State<CadastreSearchScreen> with SafeSetState {
-  final _q = TextEditingController();
+  late final _q = TextEditingController(text: widget.initialQuery);
   bool _busy = false;
   ParcelInfo? _info;
   String? _err;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialQuery.isNotEmpty) WidgetsBinding.instance.addPostFrameCallback((_) => _go());
+  }
 
   Future<void> _go() async {
     final q = _q.text.trim();
@@ -284,8 +292,8 @@ class _CompareScreenState extends State<CompareScreen> with SafeSetState {
                 color: pct.abs() > 5 ? Colors.red : null),
             const Divider(),
             InfoRow('Совпадает', '${fmtArea(common, s.areaUnit)} (${parcelArea == 0 ? 0 : (common / parcelArea * 100).toStringAsFixed(1)} %)'),
-            InfoRow('Поле выходит за участок', fmtArea(outside, s.areaUnit), color: outside > 1 ? Colors.red : null),
-            InfoRow('Часть участка не обрабатывается', fmtArea(unused, s.areaUnit), color: unused > 1 ? Colors.orange : null),
+            InfoRow('Поле выходит за участок', fmtArea(outside, s.areaUnit), color: outside > 1 ? Agro.of(context).bad : null),
+            InfoRow('Часть участка не обрабатывается', fmtArea(unused, s.areaUnit), color: unused > 1 ? Agro.of(context).warn : null),
           ]),
         ),
       ]),

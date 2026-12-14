@@ -265,7 +265,7 @@ class _CalcScreenState extends State<CalcScreen> with SingleTickerProviderStateM
                   onDeleted: () => _applySelection(Set.of(_sel)..remove(f.id)),
                   visualDensity: VisualDensity.compact,
                 ),
-              ActionChip(avatar: const Icon(Icons.edit, size: 16), label: const Text('Изменить'), onPressed: _pickMany),
+              ActionChip(avatar: const Icon(Icons.edit_outlined, size: 16), label: const Text('Изменить'), onPressed: _pickMany),
             ]),
           ),
         const SizedBox(height: 6),

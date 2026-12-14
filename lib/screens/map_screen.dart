@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
@@ -11,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app_bus.dart';
 import '../cadastre/cadastre.dart';
 import '../data/crops.dart';
+import '../data/map_print.dart';
 import '../data/storage.dart';
 import '../data/units.dart';
 import '../fort/fort_client.dart';
@@ -28,7 +30,9 @@ import '../map/shifted_layer.dart';
 import '../map/tiles.dart';
 import '../ui/theme.dart';
 import '../ui/drop_handle.dart';
+import '../ui/sync_status.dart';
 import '../ui/widgets.dart';
+import 'agro/field_card_screen.dart';
 import 'cadastre_screens.dart';
 import 'fort_screen.dart';
 import 'gps_average_dialog.dart';
@@ -84,6 +88,11 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
   (int, int)? _dragHole;
   FieldRecord? _picked; // выделенное поле (всплывающая карточка)
   bool _cardOpen = false;
+  bool _cardMini = false; // карточка свёрнута в полоску
+  final Set<String> _fCrops = {}; // быстрые фильтры карты
+  final Set<String> _fGroups = {};
+  final _keys = FocusNode(debugLabel: 'map-keys');
+  final _printKey = GlobalKey(); // снимок карты для печати
 
   // GPS
   StreamSubscription<GpsFix>? _gpsSub;
@@ -122,6 +131,27 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
     AppBus.fitPoints.addListener(_onFit);
     AppBus.calibrateLayers.addListener(_startCalibration);
     AppBus.calibrateGps.addListener(_startGpsCalibration);
+    AppBus.hover.addListener(_onHover);
+    AppBus.startDraw.addListener(_onStartDraw);
+    AppBus.openSearch.addListener(_onOpenSearch);
+  }
+
+  void _onHover() {
+    if (mounted) setState(() {});
+  }
+
+  void _onStartDraw() {
+    if (!mounted) return;
+    setState(() {
+      _mode = Mode.draw;
+      _kind = MeasureType.area;
+      _picked = null;
+    });
+    toast(context, 'Касайтесь карты, чтобы ставить точки контура');
+  }
+
+  void _onOpenSearch() {
+    if (mounted) _unifiedSearch();
   }
 
   /// Показать все поля на экране (по центру вида).
@@ -165,6 +195,10 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
     AppBus.fitPoints.removeListener(_onFit);
     AppBus.calibrateLayers.removeListener(_startCalibration);
     AppBus.calibrateGps.removeListener(_startGpsCalibration);
+    AppBus.hover.removeListener(_onHover);
+    AppBus.startDraw.removeListener(_onStartDraw);
+    AppBus.openSearch.removeListener(_onOpenSearch);
+    _keys.dispose();
     _gpsSub?.cancel();
     _compassSub?.cancel();
     _compass?.dispose();
@@ -667,6 +701,8 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
               f.id != _editing?.id &&
               !f.archived &&
               (!f.hidden || f.id == _picked?.id) &&
+              (_fCrops.isEmpty || _fCrops.contains(f.crop)) &&
+              (_fGroups.isEmpty || _fGroups.contains(f.group)) &&
               (!_s.mapCurrentSeasonOnly || f.season == _s.currentSeason))
           .toList()
       : <FieldRecord>[];
@@ -869,28 +905,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
 
   // ================= поиск =================
 
-  Future<void> _search() async {
-    final c = TextEditingController();
-    final q = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Поиск места'),
-        content: TextField(
-          controller: c,
-          autofocus: true,
-          decoration: const InputDecoration(
-            hintText: 'Адрес, село или координаты 51.12, 71.43',
-            prefixIcon: Icon(Icons.search),
-          ),
-          onSubmitted: (v) => Navigator.pop(ctx, v),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Найти')),
-        ],
-      ),
-    );
-    if (q == null || q.trim().isEmpty) return;
+  Future<void> _geocode(String q) async {
     final ll = parseLatLng(q);
     if (ll != null) {
       setState(() => _searchPoint = ll);
@@ -923,10 +938,10 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
     }
   }
 
-  Future<void> _cadastreSearch() async {
+  Future<void> _cadastreSearch([String query = '']) async {
     final r = await Navigator.push<ParcelInfo>(
       context,
-      MaterialPageRoute(builder: (_) => CadastreSearchScreen(settings: _s, saved: _saved)),
+      MaterialPageRoute(builder: (_) => CadastreSearchScreen(settings: _s, saved: _saved, initialQuery: query)),
     );
     final o = r?.outline;
     if (o == null) return;
@@ -941,6 +956,397 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
     });
     _mc.fitCamera(CameraFit.bounds(bounds: LatLngBounds.fromPoints(o), padding: const EdgeInsets.all(70)));
   }
+
+  // ================= общий поиск, фильтры, «Ещё», долгое нажатие =================
+
+  static final _cadRu = RegExp(r'^\d{2}:\d{2}:\d{5,7}:\d+$');
+  static final _cadKz = RegExp(r'^\d{2}[-:]\d{3}[-:]\d{3}[-:]\d{1,5}$');
+
+  /// Одна строка поиска: поле, адрес, координаты или кадастровый номер.
+  Future<void> _unifiedSearch() async {
+    final c = TextEditingController();
+    final q = await showDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setD) {
+        final t = c.text.trim().toLowerCase();
+        final hits = t.isEmpty
+            ? const <FieldRecord>[]
+            : _saved.where((f) => !f.archived && (f.name.toLowerCase().contains(t) || f.crop.toLowerCase().contains(t))).take(8).toList();
+        final cad = _cadRu.hasMatch(c.text.trim()) || _cadKz.hasMatch(c.text.trim());
+        return AlertDialog(
+          title: const Text('Поиск'),
+          content: SizedBox(
+            width: 420,
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              TextField(
+                controller: c,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  hintText: 'Поле, село, адрес, 51.12 71.43 или кадастровый номер',
+                  prefixIcon: Icon(Icons.search),
+                ),
+                onChanged: (_) => setD(() {}),
+                onSubmitted: (v) => Navigator.pop(ctx, v),
+              ),
+              if (cad)
+                ListTile(
+                  leading: const Icon(Icons.travel_explore),
+                  title: const Text('Найти участок по кадастровому номеру'),
+                  onTap: () => Navigator.pop(ctx, '#cad'),
+                ),
+              for (final f in hits)
+                ListTile(
+                  dense: true,
+                  leading: Icon(Icons.crop_square, color: Color(f.color)),
+                  title: Text(f.name),
+                  subtitle: Text([
+                    if (f.type == MeasureType.area) fmtArea(f.area, _s.areaUnit),
+                    if (f.crop.isNotEmpty) f.crop,
+                    if (f.season.isNotEmpty) f.season,
+                  ].join(' · ')),
+                  onTap: () => Navigator.pop(ctx, '#field:${f.id}'),
+                ),
+            ]),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, c.text), child: const Text('Найти')),
+          ],
+        );
+      }),
+    );
+    final text = c.text.trim();
+    if (q == null || (q.trim().isEmpty && text.isEmpty)) return;
+    if (q == '#cad' || _cadRu.hasMatch(q.trim()) || _cadKz.hasMatch(q.trim())) {
+      await _cadastreSearch(text);
+      return;
+    }
+    if (q.startsWith('#field:')) {
+      final f = _saved.where((e) => e.id == q.substring(7)).firstOrNull;
+      if (f != null) _applyAction(FieldAction([f]));
+      return;
+    }
+    // точное совпадение с названием поля — сразу к полю
+    final exact = _saved.where((f) => !f.archived && f.name.toLowerCase() == q.trim().toLowerCase()).toList();
+    if (exact.length == 1) {
+      _applyAction(FieldAction(exact));
+      return;
+    }
+    await _geocode(q);
+  }
+
+  int get _filterCount => _fCrops.length + _fGroups.length + (_s.mapCurrentSeasonOnly ? 1 : 0);
+
+  /// Быстрые фильтры: какие поля показывать на карте.
+  void _filtersSheet() {
+    final crops = _saved.map((f) => f.crop).where((c) => c.isNotEmpty).toSet().toList()..sort();
+    final groups = _saved.map((f) => f.group).where((g) => g.isNotEmpty).toSet().toList()..sort();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(builder: (ctx, setSheet) {
+        void upd(VoidCallback f) {
+          setSheet(f);
+          setState(() {});
+        }
+
+        final t = Theme.of(ctx).textTheme.titleMedium;
+        return SafeArea(
+          child: ListView(shrinkWrap: true, padding: const EdgeInsets.fromLTRB(16, 0, 16, 16), children: [
+            Row(children: [
+              Expanded(child: Text('Фильтр полей на карте', style: t)),
+              if (_filterCount > 0)
+                TextButton(
+                  onPressed: () {
+                    upd(() {
+                      _fCrops.clear();
+                      _fGroups.clear();
+                      _s.mapCurrentSeasonOnly = false;
+                    });
+                    _s.save();
+                  },
+                  child: const Text('Сбросить'),
+                ),
+            ]),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text('Только сезон ${_s.currentSeason}'),
+              value: _s.mapCurrentSeasonOnly,
+              onChanged: (v) {
+                upd(() => _s.mapCurrentSeasonOnly = v);
+                _s.save();
+              },
+            ),
+            if (crops.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              const Text('Культура'),
+              const SizedBox(height: 4),
+              Wrap(spacing: 6, runSpacing: 4, children: [
+                for (final c in crops)
+                  FilterChip(
+                    avatar: CircleAvatar(backgroundColor: Color(cropByName(c)?.color ?? 0xFF9E9E9E), radius: 7),
+                    label: Text(c),
+                    selected: _fCrops.contains(c),
+                    onSelected: (v) => upd(() => v ? _fCrops.add(c) : _fCrops.remove(c)),
+                  ),
+              ]),
+            ],
+            if (groups.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              const Text('Группа'),
+              const SizedBox(height: 4),
+              Wrap(spacing: 6, runSpacing: 4, children: [
+                for (final g in groups)
+                  FilterChip(
+                    label: Text(g),
+                    selected: _fGroups.contains(g),
+                    onSelected: (v) => upd(() => v ? _fGroups.add(g) : _fGroups.remove(g)),
+                  ),
+              ]),
+            ],
+            if (crops.isEmpty && groups.isEmpty)
+              const Padding(
+                padding: EdgeInsets.only(top: 8),
+                child: Text('Укажите полям культуру или группу — по ним можно будет фильтровать карту.'),
+              ),
+          ]),
+        );
+      }),
+    );
+  }
+
+  /// «Ещё»: редкие действия карты.
+  void _moreSheet() {
+    final a = Agro.of(context);
+    Widget tile(IconData icon, String label, VoidCallback onTap, {bool on = false}) => InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () {
+            Navigator.pop(context);
+            onTap();
+          },
+          child: Container(
+            decoration: BoxDecoration(
+              color: on ? a.accent.withValues(alpha: .14) : null,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: on ? a.accent : a.panelBorder),
+            ),
+            padding: const EdgeInsets.all(8),
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(icon, size: 28, color: a.accent),
+              const SizedBox(height: 6),
+              Text(label, textAlign: TextAlign.center, maxLines: 2, style: const TextStyle(fontSize: 12)),
+            ]),
+          ),
+        );
+    void toggle(void Function() f) {
+      setState(f);
+      _s.save();
+    }
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => SafeArea(
+        child: GridView.extent(
+          shrinkWrap: true,
+          maxCrossAxisExtent: 116,
+          mainAxisSpacing: 8,
+          crossAxisSpacing: 8,
+          padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+          children: [
+            tile(Icons.search, 'Поиск', _unifiedSearch),
+            tile(Icons.filter_alt_outlined, _filterCount > 0 ? 'Фильтр ($_filterCount)' : 'Фильтр полей', _filtersSheet,
+                on: _filterCount > 0),
+            tile(Icons.layers_outlined, 'Слои', _layersSheet),
+            tile(Icons.fit_screen, 'Все поля', _fitAllFields),
+            if (_s.cadastreSearch) tile(Icons.travel_explore, 'Участок по номеру', _cadastreSearch),
+            tile(Icons.explore, _followHeading ? 'Компас: вкл' : 'Компас', _toggleCompass, on: _followHeading),
+            tile(Icons.picture_in_picture_alt, 'Мини-карта', () => toggle(() => _s.miniMap = !_s.miniMap), on: _s.miniMap),
+            tile(Icons.list_alt, 'Легенда', () => toggle(() => _s.showLegend = !_s.showLegend), on: _s.showLegend),
+            tile(Icons.center_focus_strong, 'Умный маркер', () => toggle(() {
+                  _s.smartMarker = !_s.smartMarker;
+                  _center = _mc.camera.center;
+                }), on: _s.smartMarker),
+            tile(Icons.straighten, 'Подписи площади', () => toggle(() => _s.showAreaLabels = !_s.showAreaLabels),
+                on: _s.showAreaLabels),
+            tile(Icons.pan_tool_alt, 'Одна рука', () => toggle(() => _s.oneHand = !_s.oneHand), on: _s.oneHand),
+            tile(Icons.open_with, 'Калибровка', _startCalibration),
+            tile(Icons.print, 'Печать карты', _printMap),
+            tile(Icons.download_for_offline, 'Офлайн-карта', () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => OfflineScreen(
+                    bounds: _mc.camera.visibleBounds,
+                    currentZoom: _mc.camera.zoom.round(),
+                    layers: _active.all,
+                  ),
+                ),
+              );
+            }),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _printMap() async {
+    final b = _printKey.currentContext?.findRenderObject();
+    if (b is! RenderRepaintBoundary) return;
+    final vis = _visibleSaved.where((f) => f.type == MeasureType.area).toList();
+    final total = vis.fold<double>(0, (s, f) => s + f.area);
+    try {
+      await printMapImage(b,
+          title: _picked?.name ?? 'Карта полей',
+          subtitle: _picked != null
+              ? '${fmtArea(_picked!.area, _s.areaUnit)}${_picked!.crop.isEmpty ? '' : ' · ${_picked!.crop}'}'
+              : 'Полей на карте: ${vis.length} · ${fmtArea(total, _s.areaUnit)}');
+    } catch (e) {
+      if (mounted) toast(context, 'Печать: $e');
+    }
+  }
+
+  /// Долгое нажатие на пустом месте карты.
+  Future<void> _longPress(TapPosition _, LatLng ll) async {
+    if (_recording || _calibKey != null || _dragIndex != null || _holeMode || _cutFor != null) return;
+    _haptic(true);
+    final hasCad = _s.cadastre != CadastreSource.none;
+    final v = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            dense: true,
+            title: Text(fmtCoord(ll, _s.coordFormat), style: const TextStyle(fontWeight: FontWeight.w600)),
+            subtitle: const Text('Точка на карте'),
+          ),
+          ListTile(leading: const Icon(Icons.place_outlined), title: const Text('Поставить метку здесь'), onTap: () => Navigator.pop(ctx, 'poi')),
+          if (_pts.isEmpty)
+            ListTile(leading: const Icon(Icons.crop_square), title: const Text('Начать поле отсюда'), onTap: () => Navigator.pop(ctx, 'area')),
+          if (_pts.isEmpty)
+            ListTile(leading: const Icon(Icons.timeline), title: const Text('Начать линию отсюда'), onTap: () => Navigator.pop(ctx, 'line')),
+          if (hasCad)
+            ListTile(leading: const Icon(Icons.account_balance), title: const Text('Кадастровый участок здесь'), onTap: () => Navigator.pop(ctx, 'cad')),
+          ListTile(leading: const Icon(Icons.copy), title: const Text('Копировать координаты'), onTap: () => Navigator.pop(ctx, 'copy')),
+        ]),
+      ),
+    );
+    if (!mounted || v == null) return;
+    switch (v) {
+      case 'poi':
+        _createPoi(ll);
+      case 'area' || 'line':
+        setState(() {
+          _mode = Mode.draw;
+          _kind = v == 'area' ? MeasureType.area : MeasureType.distance;
+          _picked = null;
+          _pts.add(_snap(ll));
+        });
+      case 'cad':
+        _showInfo(ll);
+      case 'copy':
+        await Clipboard.setData(ClipboardData(text: fmtCoord(ll, _s.coordFormat)));
+        if (mounted) toast(context, 'Координаты скопированы');
+    }
+  }
+
+  void _setMode(Mode m) {
+    if (_recording || _cutFor != null || _holeMode) return;
+    _haptic();
+    setState(() {
+      // повторное нажатие на включённый режим — обратно в «Обзор»
+      _mode = _mode == m ? Mode.view : m;
+      _selected = null;
+      if (_mode != Mode.view) _picked = null;
+    });
+  }
+
+  /// Нижняя панель: Рисовать, GPS, Метка, Слои, Ещё.
+  Widget _bottomBar() {
+    final a = Agro.of(context);
+    final locked = _recording || _cutFor != null || _holeMode;
+    Widget b(IconData icon, String label, bool sel, VoidCallback? onTap, {String? tip, int badge = 0}) => Expanded(
+          child: Tooltip(
+            message: tip ?? label,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: onTap,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                padding: EdgeInsets.symmetric(vertical: _s.cabMode ? 10 : 6),
+                decoration: BoxDecoration(
+                  color: sel ? a.accent.withValues(alpha: .18) : null,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Badge(
+                    isLabelVisible: badge > 0,
+                    label: Text('$badge'),
+                    child: Icon(icon, size: _s.cabMode ? 30 : 24, color: onTap == null ? a.muted : (sel ? a.accent : a.onMapPanel)),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: sel ? FontWeight.w700 : FontWeight.w500,
+                          color: onTap == null ? a.muted : (sel ? a.accent : a.onMapPanel))),
+                ]),
+              ),
+            ),
+          ),
+        );
+    return _panel(
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+      child: Row(children: [
+        b(Icons.touch_app, 'Рисовать', _mode == Mode.draw, locked ? null : () => _setMode(Mode.draw),
+            tip: 'Рисовать поле или линию касаниями (ещё раз — обзор)'),
+        b(Icons.directions_walk, 'GPS', _mode == Mode.gps, locked ? null : () => _setMode(Mode.gps),
+            tip: 'Замер обходом по GPS (ещё раз — обзор)'),
+        b(Icons.place_outlined, 'Метка', _mode == Mode.poi, locked ? null : () => _setMode(Mode.poi),
+            tip: 'Поставить метку (ещё раз — обзор)'),
+        if (_s.oneHand) b(Icons.search, 'Поиск', false, _unifiedSearch),
+        b(Icons.layers_outlined, 'Слои', false, _layersSheet),
+        b(Icons.more_horiz, 'Ещё', false, _moreSheet, badge: _filterCount),
+      ]),
+    );
+  }
+
+  /// Вверху при рисовании: площадь или длина.
+  Widget _kindBar() => SegmentedButton<MeasureType>(
+        showSelectedIcon: false,
+        style: const ButtonStyle(visualDensity: VisualDensity.compact),
+        segments: const [
+          ButtonSegment(value: MeasureType.area, icon: Icon(Icons.crop_square), label: Text('Площадь')),
+          ButtonSegment(value: MeasureType.distance, icon: Icon(Icons.timeline), label: Text('Длина')),
+        ],
+        selected: {_kind},
+        onSelectionChanged: (_recording || _holeMode) ? null : (v) => setState(() => _kind = v.first),
+      );
+
+  /// Горячие клавиши (ПК): Ctrl+F поиск, Ctrl+Z отмена, Del удалить точку, Esc снять выбор, Ctrl+L слои.
+  Map<ShortcutActivator, VoidCallback> get _shortcuts => {
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): _unifiedSearch,
+        const SingleActivator(LogicalKeyboardKey.keyZ, control: true): _undo,
+        const SingleActivator(LogicalKeyboardKey.keyL, control: true): _layersSheet,
+        const SingleActivator(LogicalKeyboardKey.delete): () {
+          if (_selected != null) {
+            _removeSelected();
+          } else if (_selHole != null) {
+            _removeHolePoint();
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.escape): () => setState(() {
+              _selected = null;
+              _selHole = null;
+              _picked = null;
+            }),
+        const SingleActivator(LogicalKeyboardKey.keyD, control: true): () => _setMode(Mode.draw),
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true): () {
+          if (_mode == Mode.draw && _pts.isNotEmpty) _save();
+        },
+      };
 
   // ================= слои =================
 
@@ -1028,7 +1434,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
                             style: const TextStyle(fontSize: 13)),
                       ),
                       TextButton.icon(
-                        icon: const Icon(Icons.visibility, size: 18),
+                        icon: const Icon(Icons.visibility_outlined, size: 18),
                         label: const Text('Показать все'),
                         onPressed: () async {
                           final list = _saved.where((f) => f.hidden).toList();
@@ -1210,6 +1616,12 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
                 _selected = i;
                 _selHole = null;
               });
+              if (!_s.tipPoint) {
+                _s.tipPoint = true;
+                _s.save();
+                toast(context, 'Тяните за каплю под точкой — палец не закроет точку. Второе касание точки — удалить её.',
+                    seconds: 8);
+              }
             },
             // долгое нажатие и вести — надёжное перетаскивание, даже если карта перехватывает жест
             onLongPressStart: (_) {
@@ -1407,7 +1819,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
         },
         onPanEnd: (_) => finish(),
         onPanCancel: finish,
-        child: CustomPaint(painter: DropHandlePainter(Agro.of(context).gold, k)),
+        child: CustomPaint(painter: DropHandlePainter(Brand.goldLight, k)),
       ),
     );
   }
@@ -1517,47 +1929,6 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
         boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 10, offset: Offset(0, 3))],
       ),
       child: DefaultTextStyle.merge(style: TextStyle(color: a.onMapPanel), child: child),
-    );
-  }
-
-  Widget _modeBar() {
-    Widget chip(Mode m, IconData icon, String label) => Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 3),
-          child: ChoiceChip(
-            avatar: Icon(icon, size: 18),
-            label: Text(label),
-            selected: _mode == m,
-            onSelected: (_recording || _cutFor != null || _holeMode)
-                ? null
-                : (_) => setState(() {
-                      _mode = m;
-                      _selected = null;
-                      if (m != Mode.view) _picked = null;
-                    }),
-          ),
-        );
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 8),
-      child: Row(children: [
-        chip(Mode.draw, Icons.touch_app, 'Рисовать'),
-        chip(Mode.gps, Icons.directions_walk, 'GPS'),
-        chip(Mode.poi, Icons.place, 'Метка'),
-        chip(Mode.view, Icons.ads_click, 'Обзор'),
-        if ((_mode == Mode.draw || _mode == Mode.gps) && _cutFor == null) ...[
-          const SizedBox(width: 6),
-          SegmentedButton<MeasureType>(
-            showSelectedIcon: false,
-            style: const ButtonStyle(visualDensity: VisualDensity.compact),
-            segments: const [
-              ButtonSegment(value: MeasureType.area, icon: Icon(Icons.crop_square), label: Text('Площадь')),
-              ButtonSegment(value: MeasureType.distance, icon: Icon(Icons.timeline), label: Text('Длина')),
-            ],
-            selected: {_kind},
-            onSelectionChanged: (_recording || _holeMode) ? null : (v) => setState(() => _kind = v.first),
-          ),
-        ],
-      ]),
     );
   }
 
@@ -1684,7 +2055,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
           flex: 2,
           child: FilledButton.icon(
             onPressed: _recording ? null : _save,
-            icon: const Icon(Icons.save),
+            icon: const Icon(Icons.save_outlined),
             label: const Text('Сохранить'),
           ),
         ),
@@ -1722,7 +2093,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
       SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: Row(children: [
-          act(Icons.description, 'Карточка', () async {
+          act(Icons.description_outlined, 'Карточка', () async {
             await Navigator.push(context,
                 MaterialPageRoute(builder: (_) => RecordEditor(record: f, settings: _s, isNew: false)));
             await _reloadSaved();
@@ -1745,6 +2116,9 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
                   builder: (_) => NavigateScreen(
                       target: f.type == MeasureType.poi ? f.points.first : f.center, targetName: f.name, settings: _s)))),
           if (f.type == MeasureType.area) act(Icons.picture_as_pdf, 'Паспорт', () => passportAction(context, f, _s)),
+          if (f.type == MeasureType.area && _s.agroTab)
+            act(Icons.eco_outlined, 'Агро', () => Navigator.push(
+                context, MaterialPageRoute(builder: (_) => FieldCardScreen(settings: _s, field: f)))),
           if (f.type == MeasureType.area)
             act(Icons.alt_route, 'По дорогам', () => Navigator.push(
                 context, MaterialPageRoute(builder: (_) => RouteScreen(settings: _s, field: f)))),
@@ -1914,6 +2288,20 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
     );
   }
 
+  /// Подпись на карте с чёрной обводкой: читается на снимке, схеме и снегу.
+  static const _mapLabelStyle = TextStyle(
+    color: Colors.white,
+    fontWeight: FontWeight.bold,
+    fontSize: 12,
+    shadows: [
+      Shadow(color: Colors.black, offset: Offset(-1, -1)),
+      Shadow(color: Colors.black, offset: Offset(1, -1)),
+      Shadow(color: Colors.black, offset: Offset(-1, 1)),
+      Shadow(color: Colors.black, offset: Offset(1, 1)),
+      Shadow(color: Colors.black87, blurRadius: 4),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
     final a = Agro.of(context);
@@ -1931,12 +2319,12 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
           points: f.points,
           holePointsList: f.holes.isEmpty ? null : f.holes,
           color: Color(f.color).withValues(alpha: f.fillOpacity),
-          borderColor: picked?.id == f.id ? a.gold : Color(f.color),
-          borderStrokeWidth: picked?.id == f.id ? f.strokeWidth + 3 : f.strokeWidth,
+          borderColor: picked?.id == f.id || AppBus.hover.value == f.id ? Brand.goldLight : Color(f.color),
+          borderStrokeWidth: picked?.id == f.id || AppBus.hover.value == f.id ? f.strokeWidth + 3 : f.strokeWidth,
           pattern: f.dashed ? StrokePattern.dashed(segments: const [12, 8]) : StrokePattern.solid(),
-          label: _s.showAreaLabels ? '${f.name}\n${fmtArea(f.area, _s.areaUnit)}' : null,
-          labelStyle: const TextStyle(
-              color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12, shadows: [Shadow(blurRadius: 4)]),
+          // при сотнях полей на мелком масштабе подписи скрываются — карта не тормозит и не пестрит
+          label: _s.showAreaLabels && (_zoom >= 12 || vis.length <= 60) ? '${f.name}\n${fmtArea(f.area, _s.areaUnit)}' : null,
+          labelStyle: _mapLabelStyle,
         ),
       for (final f in vis.where((f) => f.type == MeasureType.area && f.multiPart))
         for (final part in f.parts)
@@ -1944,7 +2332,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
             points: part.outer,
             holePointsList: part.holes.isEmpty ? null : part.holes,
             color: Color(f.color).withValues(alpha: f.fillOpacity),
-            borderColor: picked?.id == f.id ? a.gold : Color(f.color),
+            borderColor: picked?.id == f.id ? Brand.goldLight : Color(f.color),
             borderStrokeWidth: picked?.id == f.id ? f.strokeWidth + 3 : f.strokeWidth,
             pattern: f.dashed ? StrokePattern.dashed(segments: const [12, 8]) : StrokePattern.solid(),
           ),
@@ -1971,13 +2359,14 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
     ];
 
     final polylines = <Polyline>[
+      if (_zoom >= 11 || vis.length <= 40)
       for (final f in vis.where((f) => f.type == MeasureType.area))
         for (final h in _hatchFor(f))
           Polyline(points: h, color: Color(f.color).withValues(alpha: .7), strokeWidth: 1.2),
       for (final f in vis.where((f) => f.type == MeasureType.distance))
         Polyline(
           points: f.points,
-          color: picked?.id == f.id ? a.gold : Color(f.color),
+          color: picked?.id == f.id ? Brand.goldLight : Color(f.color),
           strokeWidth: picked?.id == f.id ? f.strokeWidth + 3 : f.strokeWidth + 0.5,
           pattern: f.dashed ? StrokePattern.dashed(segments: const [12, 8]) : StrokePattern.solid(),
         ),
@@ -1987,25 +2376,76 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
       if (_holeDraft.length == 2) Polyline(points: _holeDraft, color: Colors.cyanAccent, strokeWidth: 2),
     ];
 
+    // нижняя зона: карточка (если есть) и панель режимов
+    final hasCard = showMeasure || (picked != null && _mode == Mode.view);
+    final barH = _s.cabMode ? 84.0 : 70.0;
+    final cardH = !hasCard ? 0.0 : (_cardMini ? 62.0 : (_cardOpen ? 230.0 : 170.0));
+    final fabBottom = barH + cardH + 12;
     return Scaffold(
       appBar: AppBar(
+        titleSpacing: 8,
         title: Row(children: [
           ClipRRect(
             borderRadius: BorderRadius.circular(8),
             child: Image.asset('assets/logo_round.png', width: 32, height: 32),
           ),
           const SizedBox(width: 10),
-          const Text('Замер полей'),
+          if (_s.oneHand)
+            const Text('Замер полей')
+          else
+            Expanded(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(22),
+                onTap: _unifiedSearch,
+                child: Container(
+                  height: 40,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: .14),
+                    borderRadius: BorderRadius.circular(22),
+                    border: Border.all(color: Colors.white.withValues(alpha: .35)),
+                  ),
+                  child: const Row(children: [
+                    Icon(Icons.search, size: 20, color: Colors.white),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text('Поле, место, координаты, кад. №',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 15, color: Colors.white, fontWeight: FontWeight.w400)),
+                    ),
+                  ]),
+                ),
+              ),
+            ),
         ]),
         actions: [
-          IconButton(icon: const Icon(Icons.search), tooltip: 'Поиск места', onPressed: _search),
-          if (_s.cadastreSearch)
-            IconButton(icon: const Icon(Icons.travel_explore), tooltip: 'Участок по кадастровому номеру', onPressed: _cadastreSearch),
-          IconButton(icon: const Icon(Icons.layers), tooltip: 'Слои карты', onPressed: _layersSheet),
+          const SyncStatusButton(),
+          if (!_s.oneHand)
+            IconButton(
+              tooltip: 'Фильтр полей на карте',
+              onPressed: _filtersSheet,
+              icon: Badge(
+                isLabelVisible: _filterCount > 0,
+                label: Text('$_filterCount'),
+                child: Icon(_filterCount > 0 ? Icons.filter_alt : Icons.filter_alt_outlined),
+              ),
+            ),
         ],
       ),
-      body: Stack(children: [
-        FlutterMap(
+      body: CallbackShortcuts(
+        bindings: _shortcuts,
+        child: Focus(
+          focusNode: _keys,
+          autofocus: true,
+          child: Listener(
+            onPointerDown: (_) {
+              if (!_keys.hasFocus) _keys.requestFocus();
+            },
+            child: Stack(children: [
+        RepaintBoundary(
+          key: _printKey,
+          child: FlutterMap(
           key: _mapKey,
           mapController: _mc,
           options: MapOptions(
@@ -2013,6 +2453,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
             initialZoom: 4,
             maxZoom: 21,
             onTap: _onTap,
+            onLongPress: _longPress,
             onPositionChanged: (cam, gesture) {
               _center = cam.center;
               AppBus.mapCenter = cam.center;
@@ -2038,7 +2479,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
             for (final l in act.base) _shifted(_baseKey, l.layer),
             if (act.custom != null) _shifted(_customKey, Opacity(opacity: _s.opacity, child: act.custom!.layer)),
             if (act.cadastre != null) _shifted(_cadKey, Opacity(opacity: _s.opacity, child: act.cadastre!.layer)),
-            if (_s.themeMode == 4) IgnorePointer(child: Container(color: Colors.black.withValues(alpha: .35))),
+            if (_s.themeMode == 4 || (_s.themeMode == 5 && Theme.of(context).brightness == Brightness.dark)) IgnorePointer(child: Container(color: Colors.black.withValues(alpha: .35))),
             if (_s.fortEnabled && _s.fortShowZones) ..._fortZonesLayers(),
             PolygonLayer(polygons: polygons),
             PolylineLayer(polylines: polylines),
@@ -2099,6 +2540,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
             const SimpleAttributionWidget(source: Text('© OSM, Esri, Яндекс, 2ГИС, Google, Bing · НСПД · ЕГКН')),
           ],
         ),
+        ),
         // калибровка: жест сдвигает снимок
         if (_calibKey != null)
           Positioned.fill(
@@ -2114,16 +2556,47 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
             ),
           ),
         if (_calibKey != null) Positioned(top: 8, left: 8, right: 8, child: _calibPanel()),
-        // режимы
-        if (_calibKey == null)
-        Positioned(
-          top: 8,
-          left: 0,
-          right: 0,
-          child: Center(child: _panel(padding: const EdgeInsets.symmetric(vertical: 4), child: _modeBar())),
-        ),
+        // при рисовании — выбор «площадь / длина»
+        if (_calibKey == null && (_mode == Mode.draw || _mode == Mode.gps) && _cutFor == null)
+          Positioned(
+            top: 8,
+            left: 0,
+            right: 0,
+            child: Center(child: _panel(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4), child: _kindBar())),
+          ),
+        // активный фильтр — заметная плашка со сбросом
+        if (_calibKey == null && _filterCount > 0 && _mode == Mode.view)
+          Positioned(
+            top: 8,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: _panel(
+                padding: const EdgeInsets.fromLTRB(12, 2, 2, 2),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.filter_alt, size: 18),
+                  const SizedBox(width: 6),
+                  Text('Фильтр: ${[..._fCrops, ..._fGroups, if (_s.mapCurrentSeasonOnly) 'сезон ${_s.currentSeason}'].join(', ')}',
+                      style: const TextStyle(fontSize: 13)),
+                  IconButton(
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Сбросить фильтр',
+                    icon: const Icon(Icons.close, size: 18),
+                    onPressed: () {
+                      setState(() {
+                        _fCrops.clear();
+                        _fGroups.clear();
+                        _s.mapCurrentSeasonOnly = false;
+                      });
+                      _s.save();
+                    },
+                  ),
+                ]),
+              ),
+            ),
+          ),
         if (smart || _holeMode || _cutFor != null && _s.smartMarker)
-          IgnorePointer(child: Center(child: Icon(Icons.add, size: 48, color: a.gold, shadows: const [Shadow(blurRadius: 6)]))),
+          IgnorePointer(child: Center(child: Icon(Icons.add, size: 48, color: Brand.goldLight, shadows: const [Shadow(blurRadius: 6)]))),
         if (smart)
           Positioned(
             top: 64,
@@ -2159,7 +2632,8 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
             ),
           ),
         if (_s.showLegend) Positioned(left: 8, top: 64, child: _legend(vis)),
-        // компас
+        // компас — только когда карта повёрнута или включено следование (иначе в «Ещё»)
+        if (_followHeading || _rotation.abs() > 0.5)
         Positioned(
           right: 10,
           top: 64,
@@ -2179,7 +2653,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
         // правые кнопки
         Positioned(
           right: 10,
-          bottom: (showMeasure || picked != null) ? (_cardOpen ? 230 : 170) : 16,
+          bottom: fabBottom,
           child: Transform.scale(
             scale: _s.cabMode ? 1.25 : 1.0,
             alignment: Alignment.bottomRight,
@@ -2264,15 +2738,20 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
         if (_s.miniMap)
           Positioned(
             left: 10,
-            bottom: (showMeasure || picked != null) ? (_cardOpen ? 230 : 170) : 16,
+            bottom: fabBottom,
             child: _miniMap(),
           ),
-        // нижняя карточка
-        if (showMeasure || (picked != null && _mode == Mode.view))
-          Positioned(
-            left: _s.floatingCard ? 10 : 0,
-            right: _s.floatingCard ? 10 : 0,
-            bottom: _s.floatingCard ? 10 : 0,
+        // низ экрана: карточка замера / поля и панель режимов
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: SafeArea(
+            top: false,
+            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (hasCard)
+          Padding(
+            padding: EdgeInsets.fromLTRB(_s.floatingCard ? 10 : 0, 0, _s.floatingCard ? 10 : 0, 6),
             child: AnimatedSwitcher(
               duration: const Duration(milliseconds: 220),
               transitionBuilder: (c, anim) => SlideTransition(
@@ -2280,7 +2759,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
                 child: FadeTransition(opacity: anim, child: c),
               ),
               child: Container(
-                key: ValueKey(showMeasure ? 'm' : 'p${picked?.id}'),
+                key: ValueKey('${showMeasure ? 'm' : 'p${picked?.id}'}$_cardMini'),
                 padding: const EdgeInsets.fromLTRB(14, 10, 10, 10),
                 decoration: BoxDecoration(
                   color: a.mapPanel,
@@ -2295,11 +2774,71 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
                 ),
                 child: DefaultTextStyle.merge(
                   style: TextStyle(color: a.onMapPanel),
-                  child: showMeasure ? _measureCard() : _pickedCard(picked!),
+                  child: _cardMini
+                      ? _miniStrip(showMeasure, picked)
+                      : Stack(clipBehavior: Clip.none, children: [
+                          showMeasure ? _measureCard() : _pickedCard(picked!),
+                          // свернуть в полоску
+                          Positioned(
+                            top: -10,
+                            left: 0,
+                            right: 0,
+                            child: Center(
+                              child: InkWell(
+                                onTap: () => setState(() => _cardMini = true),
+                                child: Container(
+                                  width: 48,
+                                  height: 16,
+                                  alignment: Alignment.center,
+                                  child: Container(
+                                    width: 36,
+                                    height: 4,
+                                    decoration: BoxDecoration(color: a.muted, borderRadius: BorderRadius.circular(2)),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ]),
                 ),
               ),
             ),
           ),
+        if (_calibKey == null)
+          Padding(padding: const EdgeInsets.fromLTRB(8, 0, 8, 8), child: SizedBox(height: barH - 8, child: _bottomBar())),
+            ]),
+          ),
+        ),
+      ]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Свёрнутая карточка: одна строка с главным значением.
+  Widget _miniStrip(bool measure, FieldRecord? picked) {
+    final a = Agro.of(context);
+    String title;
+    if (measure) {
+      final isArea = _kind == MeasureType.area;
+      title = isArea
+          ? (_pts.length >= 3 ? fmtArea(Measure.area(_pts) - _holes.fold<double>(0, (s, h) => s + Measure.area(h)), _s.areaUnit) : 'Точек: ${_pts.length}')
+          : fmtLength(Measure.length(_pts, closed: false), _s.lengthUnit);
+    } else {
+      final f = picked!;
+      title = '${f.name} · ${f.type == MeasureType.area ? fmtArea(f.area, _s.areaUnit) : fmtLength(f.perimeter, _s.lengthUnit)}';
+    }
+    return InkWell(
+      onTap: () => setState(() => _cardMini = false),
+      child: Row(children: [
+        Expanded(
+          child: Text(title,
+              maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800, color: a.onMapPanel)),
+        ),
+        if (measure && _mode == Mode.draw && _pts.length >= (_kind == MeasureType.area ? 3 : 2))
+          IconButton(tooltip: 'Сохранить', icon: const Icon(Icons.save_outlined), onPressed: _save),
+        Icon(Icons.expand_less, color: a.onMapPanel),
       ]),
     );
   }

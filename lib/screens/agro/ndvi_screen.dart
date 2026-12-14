@@ -496,7 +496,7 @@ class _NdviScreenState extends State<NdviScreen> with SafeSetState {
               Text(
                 'Нестабильные участки: ${_my!.unstablePct.toStringAsFixed(0)}% поля'
                 '${_my!.unstablePct > 25 ? ' — много, зоны условные (влияет погода года, а не почва)' : ''}',
-                style: TextStyle(fontSize: 13, color: _my!.unstablePct > 25 ? Colors.orange : a.muted),
+                style: TextStyle(fontSize: 13, color: _my!.unstablePct > 25 ? a.warn : a.muted),
               ),
             ],
             if (z != null) ...[

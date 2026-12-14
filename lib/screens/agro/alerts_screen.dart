@@ -266,7 +266,7 @@ class _FiresScreenState extends State<FiresScreen> with SafeSetState {
                 subtitle: Text('${dmy(x.time)} ${x.time.hour.toString().padLeft(2, '0')}:${x.time.minute.toString().padLeft(2, '0')}'
                     ' · ${x.source} · ${x.frp.toStringAsFixed(0)} МВт'),
                 trailing: IconButton(
-                  icon: const Icon(Icons.map),
+                  icon: const Icon(Icons.map_outlined),
                   onPressed: () => launchUrl(
                     Uri.parse('https://www.google.com/maps/search/?api=1&query=${x.p.latitude},${x.p.longitude}'),
                     mode: LaunchMode.externalApplication,

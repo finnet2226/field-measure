@@ -2,6 +2,8 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:printing/printing.dart';
+import 'dart:typed_data';
 import 'package:share_plus/share_plus.dart';
 
 import '../data/cloud.dart';
@@ -35,7 +37,13 @@ Future<void> passportAction(BuildContext context, FieldRecord f, AppSettings s) 
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         ListTile(title: Text(name), subtitle: Text('${(bytes.length / 1024).toStringAsFixed(0)} КБ')),
         ListTile(
-          leading: const Icon(Icons.share),
+          leading: const Icon(Icons.print),
+          title: const Text('Печать'),
+          subtitle: const Text('На принтер или в PDF через системный диалог печати'),
+          onTap: () => Navigator.pop(ctx, 'print'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.share_outlined),
           title: const Text('Поделиться / сохранить'),
           subtitle: const Text('WhatsApp, Telegram, почта, Google Диск, файлы'),
           onTap: () => Navigator.pop(ctx, 'share'),
@@ -50,7 +58,13 @@ Future<void> passportAction(BuildContext context, FieldRecord f, AppSettings s) 
       ]),
     ),
   );
-  if (act == 'share') {
+  if (act == 'print') {
+    try {
+      await Printing.layoutPdf(name: name, onLayout: (_) async => Uint8List.fromList(bytes));
+    } catch (e) {
+      if (context.mounted) toast(context, 'Печать недоступна: $e');
+    }
+  } else if (act == 'share') {
     await Share.shareXFiles([XFile(file.path, mimeType: 'application/pdf')], text: 'Паспорт поля «${f.name}»');
   } else if (act == 'cloud') {
     try {

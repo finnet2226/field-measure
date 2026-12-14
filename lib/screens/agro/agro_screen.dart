@@ -5,6 +5,7 @@ import '../../data/storage.dart';
 import '../../ui/widgets.dart';
 import '../rotation_screen.dart';
 import 'agro_common.dart';
+import 'agro_dashboard.dart';
 import 'alerts_screen.dart';
 import 'calc_screen.dart';
 import 'crop_screen.dart';
@@ -26,6 +27,8 @@ class AgroScreen extends StatefulWidget {
 
 class _AgroScreenState extends State<AgroScreen> with SafeSetState {
   int _fields = 0;
+  List<FieldRecord> _seasonFields = [];
+  AgroData? _data;
   double _ha = 0;
   int _works = 0;
   double? _avgYield;
@@ -60,6 +63,8 @@ class _AgroScreenState extends State<AgroScreen> with SafeSetState {
     setState(() {
       _fields = f.length;
       _ha = f.fold<double>(0, (a, x) => a + haOf(x));
+      _seasonFields = f;
+      _data = d;
       _works = d.works.where((x) => x.season == s.currentSeason).length;
       _avgYield = w > 0 ? g / w : null;
     });
@@ -160,6 +165,7 @@ class _AgroScreenState extends State<AgroScreen> with SafeSetState {
               InfoRow('Средняя урожайность', _avgYield == null ? '—' : '${_avgYield!.toStringAsFixed(1)} ц/га'),
             ]),
           ),
+          if (_data != null) AgroDashboard(settings: s, fields: _seasonFields, data: _data!),
           if (tiles.isEmpty)
             const AgroBox(child: Text('Все разделы скрыты. Включите нужные в Настройки → Агро.'))
           else

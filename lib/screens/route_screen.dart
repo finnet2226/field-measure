@@ -219,7 +219,7 @@ class _RouteScreenState extends State<RouteScreen> with SafeSetState {
               icon: Icon(_guide ? Icons.stop : Icons.navigation),
               label: Text(_guide ? 'Остановить' : 'Вести'),
             ),
-          OutlinedButton.icon(onPressed: _external, icon: const Icon(Icons.map), label: const Text('Google Карты')),
+          OutlinedButton.icon(onPressed: _external, icon: const Icon(Icons.map_outlined), label: const Text('Google Карты')),
         ]),
         const SizedBox(height: 6),
         Text(

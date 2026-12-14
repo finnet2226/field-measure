@@ -1,17 +1,33 @@
 import 'package:flutter/material.dart';
 
+import '../agro/agro_store.dart';
 import '../app_bus.dart';
+import '../data/crops.dart';
 import '../data/export.dart';
 import '../data/importers.dart';
 import '../data/storage.dart';
 import '../data/units.dart';
 import '../geo/geom_ops.dart';
 import '../ui/field_thumb.dart';
+import '../ui/sync_status.dart';
+import '../ui/theme.dart';
 import '../ui/widgets.dart';
+import 'agro/agro_common.dart' show cropColor, haOf;
+import 'agro/field_card_screen.dart';
 import 'record_editor.dart';
 import 'trash_screen.dart';
 
-enum _Sort { date, name, area }
+enum _Sort { date, name, area, crop, group, ndvi, yieldCha }
+
+const _sortTitles = {
+  _Sort.date: 'По дате изменения',
+  _Sort.name: 'По названию',
+  _Sort.area: 'По площади',
+  _Sort.crop: 'По культуре',
+  _Sort.group: 'По группе',
+  _Sort.ndvi: 'По NDVI (последний снимок)',
+  _Sort.yieldCha: 'По урожайности',
+};
 
 class FieldsScreen extends StatefulWidget {
   final AppSettings settings;
@@ -28,8 +44,10 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
   bool _archive = false;
   String? _season; // null — все сезоны
   MeasureType? _typeFilter;
-  _Sort _sort = _Sort.date;
+  late _Sort _sort = _Sort.values[widget.settings.fieldsSort.clamp(0, _Sort.values.length - 1).toInt()];
   bool _grouped = true;
+  Map<String, double> _ndvi = {}; // id поля → NDVI последнего снимка
+  Map<String, double> _yield = {}; // id поля → ц/га
   final Set<String> _sel = {};
   final Set<String> _collapsed = {};
   final Set<String> _openStrips = {}; // поля с раскрытым списком загонок
@@ -70,12 +88,36 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
 
   Future<void> _reload() async {
     final items = await FieldStore.load();
+    final nd = <String, double>{}, yl = <String, double>{};
+    try {
+      final d = await AgroStore.load();
+      for (final e in d.ndvi.entries) {
+        if (e.key.contains('|') || e.value.isEmpty) continue;
+        final last = e.value.reduce((a, b) => a.date.isAfter(b.date) ? a : b);
+        nd[e.key] = last.mean;
+      }
+      final byId = {for (final f in items) f.id: f};
+      for (final e in d.harvests.entries) {
+        final f = byId[e.key];
+        final y = f == null ? null : e.value.yieldCha(haOf(f));
+        if (y != null) yl[e.key] = y;
+      }
+    } catch (_) {}
     if (!mounted) return;
+    final ids = {for (final e in items) e.id};
     setState(() {
       _all = items;
+      _ndvi = nd;
+      _yield = yl;
       _loading = false;
-      _sel.removeWhere((id) => !items.any((e) => e.id == id));
+      _sel.removeWhere((id) => !ids.contains(id));
     });
+  }
+
+  void _setSort(_Sort v) {
+    setState(() => _sort = v);
+    s.fieldsSort = v.index;
+    s.save();
   }
 
   List<String> get _groups => _all.map((e) => e.group).where((g) => g.isNotEmpty).toSet().toList()..sort();
@@ -102,13 +144,42 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
       }
       return true;
     }).toList();
+    int byName(FieldRecord a, FieldRecord b) => a.name.toLowerCase().compareTo(b.name.toLowerCase());
+    // пустые значения (нет культуры, снимка, урожая) — в конце списка
+    int empty(bool ea, bool eb) => ea == eb ? 0 : (ea ? 1 : -1);
     switch (_sort) {
       case _Sort.date:
         list.sort((a, b) => b.updated.compareTo(a.updated));
       case _Sort.name:
-        list.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+        list.sort(byName);
       case _Sort.area:
         list.sort((a, b) => b.area.compareTo(a.area));
+      case _Sort.crop:
+        list.sort((a, b) {
+          final e = empty(a.crop.isEmpty, b.crop.isEmpty);
+          if (e != 0) return e;
+          final c = a.crop.toLowerCase().compareTo(b.crop.toLowerCase());
+          return c != 0 ? c : byName(a, b);
+        });
+      case _Sort.group:
+        list.sort((a, b) {
+          final e = empty(a.group.isEmpty, b.group.isEmpty);
+          if (e != 0) return e;
+          final c = a.group.toLowerCase().compareTo(b.group.toLowerCase());
+          return c != 0 ? c : byName(a, b);
+        });
+      case _Sort.ndvi:
+        list.sort((a, b) {
+          final x = _ndvi[a.id], y = _ndvi[b.id];
+          final e = empty(x == null, y == null);
+          return e != 0 ? e : (x == null ? byName(a, b) : y!.compareTo(x));
+        });
+      case _Sort.yieldCha:
+        list.sort((a, b) {
+          final x = _yield[a.id], y = _yield[b.id];
+          final e = empty(x == null, y == null);
+          return e != 0 ? e : (x == null ? byName(a, b) : y!.compareTo(x));
+        });
     }
     return list;
   }
@@ -186,6 +257,30 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
     );
   }
 
+  Future<int?> _pickColor() => showDialog<int>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Цвет'),
+          content: Wrap(spacing: 10, runSpacing: 10, children: [
+            for (final c in const [
+              0xFFFFEB3B, 0xFFFFC107, 0xFFFF9800, 0xFFFF5722, 0xFFF44336, 0xFFE91E63, 0xFF9C27B0, 0xFF673AB7,
+              0xFF3F51B5, 0xFF2196F3, 0xFF03A9F4, 0xFF00BCD4, 0xFF009688, 0xFF4CAF50, 0xFF8BC34A, 0xFFCDDC39,
+              0xFF795548, 0xFF9E9E9E, 0xFF607D8B, 0xFFFFFFFF,
+            ])
+              InkWell(
+                onTap: () => Navigator.pop(ctx, c),
+                customBorder: const CircleBorder(),
+                child: Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(color: Color(c), shape: BoxShape.circle, border: Border.all(color: Colors.black26)),
+                ),
+              ),
+          ]),
+          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Отмена'))],
+        ),
+      );
+
   Future<void> _bulk(String action) async {
     final sel = _selected;
     if (sel.isEmpty) return;
@@ -247,6 +342,23 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
       case 'show':
         AppBus.showOnMap(FieldAction(list));
         return;
+      case 'crop':
+        final names = {...crops.map((c) => c.name), ..._all.map((e) => e.crop).where((c) => c.isNotEmpty)}.toList()..sort();
+        final v = await _askText('Культура для ${list.length} шт.', 'Культура (пусто — убрать)', names);
+        if (v == null) return;
+        for (final r in list) {
+          r.crop = v;
+        }
+        await FieldStore.upsertAll(list);
+        _toast(v.isEmpty ? 'Культура убрана: ${list.length}' : 'Культура «$v»: ${list.length}');
+      case 'color':
+        final c = await _pickColor();
+        if (c == null) return;
+        for (final r in list) {
+          r.color = c;
+        }
+        await FieldStore.upsertAll(list);
+        _toast('Цвет изменён: ${list.length}');
       case 'hideMap':
         await _setHidden(list, true);
         _toast('Скрыто на карте: ${list.length}');
@@ -375,6 +487,7 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
       ..points = res.first.outer
       ..holes = res.first.holes
       ..parts = [for (final x in res.skip(1)) FieldPart(x.outer, x.holes)];
+    r.logChange('Объединено из ${areas.length} полей: ${areas.map((e) => e.name).join(', ')}');
     return r;
   }
 
@@ -400,7 +513,7 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
   IconData _icon(MeasureType t) => switch (t) {
         MeasureType.area => Icons.crop_square,
         MeasureType.distance => Icons.timeline,
-        MeasureType.poi => Icons.place,
+        MeasureType.poi => Icons.place_outlined,
       };
 
   String _totals(List<FieldRecord> l) {
@@ -419,17 +532,39 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
     final d = f.updated;
     final selecting = _sel.isNotEmpty;
     final checked = _sel.contains(f.id);
-    return ListTile(
+    return MouseRegion(
+      onEnter: (_) => AppBus.hover.value = f.id,
+      onExit: (_) {
+        if (AppBus.hover.value == f.id) AppBus.hover.value = null;
+      },
+      child: GestureDetector(
+        // правая кнопка мыши — меню действий
+        onSecondaryTapUp: selecting ? null : (d) => _contextMenu(f, d.globalPosition),
+        child: ListTile(
       selected: checked,
       leading: selecting
           ? Checkbox(value: checked, onChanged: (_) => setState(() => checked ? _sel.remove(f.id) : _sel.add(f.id)))
-          : FieldThumb(f, dimmed: f.hidden),
+          : Row(mainAxisSize: MainAxisSize.min, children: [
+              Container(
+                width: 4,
+                height: 44,
+                margin: const EdgeInsets.only(right: 6),
+                decoration: BoxDecoration(
+                  color: f.crop.isEmpty ? Colors.transparent : cropColor(f.crop),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              FieldThumb(f, dimmed: f.hidden),
+            ]),
       title: Text(f.name, style: f.hidden ? const TextStyle(color: Colors.grey) : null),
       subtitle: Text('$val\n'
           '${f.season.isEmpty ? '' : '🗓 ${f.season} · '}'
           '${!_grouped && f.group.isNotEmpty ? '📁 ${f.group} · ' : ''}'
           '${d.day.toString().padLeft(2, '0')}.${d.month.toString().padLeft(2, '0')}.${d.year}'
           '${f.photos.isNotEmpty ? ' · 📷 ${f.photos.length}' : ''}'
+          '${f.crop.isNotEmpty ? ' · ${f.crop}' : ''}'
+          '${_ndvi[f.id] != null ? ' · NDVI ${_ndvi[f.id]!.toStringAsFixed(2)}' : ''}'
+          '${_yield[f.id] != null ? ' · ${_yield[f.id]!.toStringAsFixed(1)} ц/га' : ''}'
           '${f.hidden ? ' · скрыт на карте' : ''}'
           '${f.canUnmerge ? ' · объединено из ${f.mergedFrom.length}' : ''}'),
       isThreeLine: true,
@@ -451,6 +586,8 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
                 switch (v) {
                   case 'unmerge':
                     _unmerge(f);
+                  case 'agro':
+                    _openAgro(f);
                   case 'show':
                     AppBus.showOnMap(FieldAction([f]));
                   case 'edit':
@@ -468,13 +605,134 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
                 const PopupMenuItem(
                     value: 'card', child: Text('Карточка: группа, сезон, фото, высоты, загонки')),
                 const PopupMenuItem(value: 'export', child: Text('Экспорт')),
+                if (s.agroTab && f.type == MeasureType.area)
+                  const PopupMenuItem(value: 'agro', child: Text('Агро-карточка: журнал, NDVI, урожай, экономика')),
                 if (f.canUnmerge)
                   PopupMenuItem(value: 'unmerge', child: Text('Разъединить на ${f.mergedFrom.length} исходных')),
               ],
             ),
           ]),
+        ),
+      ),
     );
   }
+
+  /// Меню по правой кнопке мыши (ПК).
+  Future<void> _contextMenu(FieldRecord f, Offset at) async {
+    final o = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final v = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(at & const Size(1, 1), Offset.zero & o.size),
+      items: [
+        const PopupMenuItem(value: 'show', child: ListTile(leading: Icon(Icons.map_outlined), title: Text('Показать на карте'))),
+        if (f.type != MeasureType.poi)
+          const PopupMenuItem(value: 'edit', child: ListTile(leading: Icon(Icons.edit_outlined), title: Text('Изменить контур'))),
+        const PopupMenuItem(value: 'card', child: ListTile(leading: Icon(Icons.description_outlined), title: Text('Карточка'))),
+        if (s.agroTab && f.type == MeasureType.area)
+          const PopupMenuItem(value: 'agro', child: ListTile(leading: Icon(Icons.eco_outlined), title: Text('Агро-карточка'))),
+        PopupMenuItem(
+            value: 'hide',
+            child: ListTile(
+                leading: Icon(f.hidden ? Icons.visibility_outlined : Icons.visibility_off),
+                title: Text(f.hidden ? 'Показывать на карте' : 'Скрыть на карте'))),
+        const PopupMenuItem(value: 'export', child: ListTile(leading: Icon(Icons.ios_share), title: Text('Экспорт'))),
+        const PopupMenuItem(value: 'select', child: ListTile(leading: Icon(Icons.check_box_outlined), title: Text('Выбрать'))),
+        if (f.canUnmerge)
+          const PopupMenuItem(value: 'unmerge', child: ListTile(leading: Icon(Icons.call_split), title: Text('Разъединить'))),
+        const PopupMenuItem(value: 'delete', child: ListTile(leading: Icon(Icons.delete_outline), title: Text('В корзину'))),
+      ],
+    );
+    switch (v) {
+      case 'show':
+        AppBus.showOnMap(FieldAction([f]));
+      case 'edit':
+        AppBus.showOnMap(FieldAction([f], edit: true));
+      case 'card':
+        _openCard(f);
+      case 'agro':
+        _openAgro(f);
+      case 'hide':
+        _setHidden([f], !f.hidden);
+      case 'export':
+        _export([f]);
+      case 'select':
+        setState(() => _sel.add(f.id));
+      case 'unmerge':
+        _unmerge(f);
+      case 'delete':
+        setState(() {
+          _sel
+            ..clear()
+            ..add(f.id);
+        });
+        _bulk('delete');
+    }
+  }
+
+  /// Плитка поля: крупная миниатюра контура.
+  Widget _gridTile(FieldRecord f) {
+    final a = Agro.of(context);
+    final checked = _sel.contains(f.id);
+    void toggle() => setState(() => checked ? _sel.remove(f.id) : _sel.add(f.id));
+    return MouseRegion(
+      onEnter: (_) => AppBus.hover.value = f.id,
+      onExit: (_) {
+        if (AppBus.hover.value == f.id) AppBus.hover.value = null;
+      },
+      child: GestureDetector(
+        onSecondaryTapUp: _sel.isNotEmpty ? null : (d) => _contextMenu(f, d.globalPosition),
+        child: Card(
+          margin: const EdgeInsets.all(4),
+          clipBehavior: Clip.antiAlias,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+            side: BorderSide(color: checked ? a.accent : a.panelBorder, width: checked ? 2.5 : 1),
+          ),
+          child: InkWell(
+            onTap: _sel.isNotEmpty ? toggle : () => AppBus.showOnMap(FieldAction([f])),
+            onLongPress: toggle,
+            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              Container(height: 4, color: f.crop.isEmpty ? a.panelBorder : cropColor(f.crop)),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.all(8),
+                  child: LayoutBuilder(
+                    builder: (_, c) => Center(child: FieldThumb(f, size: c.biggest.shortestSide, dimmed: f.hidden)),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(f.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w700)),
+                  Text(
+                    [
+                      if (f.type == MeasureType.area) fmtArea(f.area, s.areaUnit),
+                      if (f.type == MeasureType.distance) fmtLength(f.perimeter, s.lengthUnit),
+                      if (f.crop.isNotEmpty) f.crop,
+                    ].join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: a.muted, fontSize: 12),
+                  ),
+                ]),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _grid(List<FieldRecord> vis) => GridView.extent(
+        maxCrossAxisExtent: 190,
+        childAspectRatio: .82,
+        padding: const EdgeInsets.all(6),
+        children: [for (final f in vis) _gridTile(f)],
+      );
+
+  void _openAgro(FieldRecord f) =>
+      Navigator.push(context, MaterialPageRoute(builder: (_) => FieldCardScreen(settings: s, field: f)));
 
   Future<void> _setHidden(List<FieldRecord> list, bool hidden) async {
     for (final r in list) {
@@ -553,7 +811,7 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
         color: Theme.of(context).colorScheme.surfaceContainerHighest,
         child: ListTile(
           dense: true,
-          leading: Icon(open ? Icons.folder_open : Icons.folder),
+          leading: Icon(open ? Icons.folder_open : Icons.folder_outlined),
           title: Text(g.isEmpty ? 'Без группы' : g, style: const TextStyle(fontWeight: FontWeight.bold)),
           subtitle: Text(_totals(items)),
           onTap: () => setState(() => open ? _collapsed.add(g) : _collapsed.remove(g)),
@@ -599,7 +857,7 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
                   ),
                   IconButton(
                     tooltip: 'Показать на карте',
-                    icon: const Icon(Icons.map),
+                    icon: const Icon(Icons.map_outlined),
                     onPressed: () => _bulk('show'),
                   ),
                   PopupMenuButton<String>(
@@ -607,6 +865,8 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
                     itemBuilder: (_) => [
                       const PopupMenuItem(value: 'group', child: Text('Переместить в группу…')),
                       const PopupMenuItem(value: 'season', child: Text('Назначить сезон…')),
+                      const PopupMenuItem(value: 'crop', child: Text('Назначить культуру…')),
+                      const PopupMenuItem(value: 'color', child: Text('Изменить цвет…')),
                       const PopupMenuItem(value: 'copy', child: Text('Копировать в новый сезон…')),
                       PopupMenuItem(value: 'archive', child: Text(_archive ? 'Вернуть из архива' : 'В архив')),
                       const PopupMenuItem(value: 'export', child: Text('Экспорт…')),
@@ -621,6 +881,7 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
             : AppBar(
                 title: Text(_archive ? 'Архив' : 'Мои замеры'),
                 actions: [
+                  const SyncStatusButton(),
                   IconButton(
                     icon: const Icon(Icons.delete_outline),
                     tooltip: 'Корзина',
@@ -638,24 +899,23 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
                         onPressed: () => _export(vis)),
                   PopupMenuButton<String>(
                     icon: const Icon(Icons.sort),
-                    onSelected: (v) => setState(() {
-                      switch (v) {
-                        case 'date':
-                          _sort = _Sort.date;
-                        case 'name':
-                          _sort = _Sort.name;
-                        case 'area':
-                          _sort = _Sort.area;
-                        case 'group':
-                          _grouped = !_grouped;
+                    tooltip: 'Сортировка и вид',
+                    onSelected: (v) {
+                      if (v == 'group') {
+                        setState(() => _grouped = !_grouped);
+                      } else if (v == 'grid') {
+                        setState(() => s.fieldsGrid = !s.fieldsGrid);
+                        s.save();
+                      } else {
+                        _setSort(_Sort.values.byName(v));
                       }
-                    }),
+                    },
                     itemBuilder: (_) => [
-                      const PopupMenuItem(value: 'date', child: Text('Сортировать по дате')),
-                      const PopupMenuItem(value: 'name', child: Text('Сортировать по названию')),
-                      const PopupMenuItem(value: 'area', child: Text('Сортировать по площади')),
-                      PopupMenuItem(
-                          value: 'group', child: Text(_grouped ? 'Без группировки' : 'Группировать по группам')),
+                      for (final e in _sortTitles.entries)
+                        CheckedPopupMenuItem(value: e.key.name, checked: _sort == e.key, child: Text(e.value)),
+                      const PopupMenuDivider(),
+                      CheckedPopupMenuItem(value: 'group', checked: _grouped, child: const Text('Группировать по группам')),
+                      CheckedPopupMenuItem(value: 'grid', checked: s.fieldsGrid, child: const Text('Плитка с крупными контурами')),
                     ],
                   ),
                 ],
@@ -735,8 +995,25 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
                 const Divider(height: 1),
                 Expanded(
                   child: vis.isEmpty
-                      ? Center(child: Text(_archive ? 'Архив пуст' : 'Нет замеров'))
-                      : ListView(children: _grouped ? _groupedList(vis) : vis.expand(_withStrips).toList()),
+                      ? (_archive
+                          ? const EmptyState(icon: Icons.inventory_2, title: 'Архив пуст', text: 'Сюда попадают поля, убранные в архив.')
+                          : (_all.where((e) => !e.archived).isEmpty
+                              ? EmptyState(
+                                  icon: Icons.grass,
+                                  title: 'Замеров пока нет',
+                                  text: 'Нарисуйте поле на карте, обойдите его с GPS или загрузите файл KML, SHP, GeoJSON.',
+                                  action: 'Нарисовать поле',
+                                  onAction: () {
+                                    AppBus.tab.value = 0;
+                                    AppBus.startDraw.value++;
+                                  },
+                                  secondary: 'Импорт файла',
+                                  onSecondary: _import,
+                                )
+                              : const EmptyState(icon: Icons.search_off, title: 'Ничего не найдено', text: 'Измените поиск или фильтры.')))
+                      : (s.fieldsGrid
+                          ? _grid(vis)
+                          : ListView(children: _grouped && _sort != _Sort.group ? _groupedList(vis) : vis.expand(_withStrips).toList())),
                 ),
               ])),
       ),

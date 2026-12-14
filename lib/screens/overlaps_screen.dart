@@ -96,7 +96,7 @@ class _OverlapsScreenState extends State<OverlapsScreen> with SafeSetState {
             for (final o in res)
               AgroBox(
                 title: '${o.a.name} ✕ ${o.b.name}',
-                icon: Icons.layers,
+                icon: Icons.layers_outlined,
                 topColor: Colors.red,
                 onTap: () {
                   Navigator.popUntil(context, (r) => r.isFirst);

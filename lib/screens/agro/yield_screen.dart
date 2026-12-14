@@ -371,7 +371,7 @@ class _HarvestEditorState extends State<HarvestEditor> with SafeSetState {
                 segments: const [
                   ButtonSegment(value: HarvestMode.fact, icon: Icon(Icons.agriculture), label: Text('По факту')),
                   ButtonSegment(value: HarvestMode.loads, icon: Icon(Icons.scale), label: Text('Рейсы')),
-                  ButtonSegment(value: HarvestMode.manual, icon: Icon(Icons.edit), label: Text('Вручную')),
+                  ButtonSegment(value: HarvestMode.manual, icon: Icon(Icons.edit_outlined), label: Text('Вручную')),
                 ],
                 selected: {_mode},
                 onSelectionChanged: (v) => setState(() => _mode = v.first),
@@ -423,7 +423,7 @@ class _HarvestEditorState extends State<HarvestEditor> with SafeSetState {
                   ]),
               },
               const SizedBox(height: 16),
-              FilledButton.icon(onPressed: _save, icon: const Icon(Icons.save), label: const Text('Сохранить')),
+              FilledButton.icon(onPressed: _save, icon: const Icon(Icons.save_outlined), label: const Text('Сохранить')),
             ]),
     );
   }

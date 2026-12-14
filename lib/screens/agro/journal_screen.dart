@@ -5,6 +5,7 @@ import '../../data/storage.dart';
 import '../../ui/theme.dart';
 import '../../ui/widgets.dart';
 import 'agro_common.dart';
+import 'journal_calendar.dart';
 
 /// Журнал работ: посев, обработки, удобрения, СЗР, уборка — по каждому полю.
 class JournalScreen extends StatefulWidget {
@@ -21,6 +22,7 @@ class _JournalScreenState extends State<JournalScreen> with SafeSetState {
   List<FieldRecord> _fields = [];
   late String _season = widget.field?.season ?? widget.settings.currentSeason;
   WorkKind? _kind;
+  bool _calendar = false;
 
   @override
   void initState() {
@@ -95,6 +97,11 @@ class _JournalScreenState extends State<JournalScreen> with SafeSetState {
       appBar: AppBar(
         title: Text(f == null ? 'Журнал работ · $_season' : 'Журнал: ${f.name}'),
         actions: [
+          IconButton(
+            tooltip: _calendar ? 'Списком' : 'Календарь',
+            icon: Icon(_calendar ? Icons.view_list : Icons.calendar_month),
+            onPressed: () => setState(() => _calendar = !_calendar),
+          ),
           if (f == null)
             IconButton(
               tooltip: 'Сезон',
@@ -153,7 +160,14 @@ class _JournalScreenState extends State<JournalScreen> with SafeSetState {
                     child: Text('Нажмите «Запись», чтобы внести посев, обработку, внесение удобрений или СЗР. '
                         'Работы из Fort Monitor можно добавить из отчёта «Обработка полей».'),
                   ),
-                for (final w in list) _tile(w),
+                if (_calendar && list.isNotEmpty)
+                  JournalCalendar(
+                    works: list,
+                    fieldName: (w) => _fieldOf(w)?.name ?? 'поле удалено',
+                    onOpen: (w) => _edit(w),
+                  )
+                else
+                  for (final w in list) _tile(w),
               ]),
       ),
     );
@@ -314,7 +328,7 @@ class _WorkEditorState extends State<WorkEditor> with SafeSetState {
           leading: const Icon(Icons.grass),
           title: Text(f?.name ?? 'Выберите поле'),
           subtitle: f == null ? null : Text('${fmtHa(haOf(f))} · сезон ${f.season}${f.crop.isEmpty ? '' : ' · ${f.crop}'}'),
-          trailing: widget.fields.isEmpty ? null : const Icon(Icons.edit),
+          trailing: widget.fields.isEmpty ? null : const Icon(Icons.edit_outlined),
           onTap: widget.fields.isEmpty
               ? null
               : () async {
@@ -403,7 +417,7 @@ class _WorkEditorState extends State<WorkEditor> with SafeSetState {
         _suggest(_operator, _recent((w) => w.operator)),
         TextField(controller: _note, maxLines: 3, decoration: const InputDecoration(labelText: 'Заметка')),
         const SizedBox(height: 16),
-        FilledButton.icon(onPressed: _save, icon: const Icon(Icons.save), label: const Text('Сохранить')),
+        FilledButton.icon(onPressed: _save, icon: const Icon(Icons.save_outlined), label: const Text('Сохранить')),
       ]),
     );
   }

@@ -99,7 +99,7 @@ class _UpdatePageState extends State<UpdatePage> with SafeSetState {
         _file = f;
         _status = 'Загружено: ${a.name}';
       });
-      if (Platform.isAndroid) await _install();
+      if (Platform.isAndroid || f.path.toLowerCase().endsWith('.exe')) await _install();
     } catch (e) {
       setState(() => _status = 'Ошибка загрузки: $e');
     } finally {
@@ -113,8 +113,8 @@ class _UpdatePageState extends State<UpdatePage> with SafeSetState {
   Future<void> _install() async {
     final f = _file;
     if (f == null) return;
-    if (!Platform.isAndroid) {
-      // Windows: открыть папку с архивом — распаковать поверх старой папки программы
+    if (!Platform.isAndroid && !f.path.toLowerCase().endsWith('.exe')) {
+      // Windows, архив: открыть папку — распаковать поверх старой папки программы
       await launchUrl(Uri.file(f.parent.path));
       return;
     }
@@ -176,7 +176,7 @@ class _UpdatePageState extends State<UpdatePage> with SafeSetState {
                   FilledButton.icon(
                     onPressed: _busy ? null : _download,
                     icon: const Icon(Icons.download),
-                    label: Text(Platform.isAndroid ? 'Скачать и установить' : 'Скачать'),
+                    label: const Text('Скачать и установить'),
                   )
                 else
                   FilledButton.icon(
@@ -199,7 +199,7 @@ class _UpdatePageState extends State<UpdatePage> with SafeSetState {
                     child: const Text('Пропустить эту версию'),
                   ),
                 if (!Platform.isAndroid)
-                  Text('Windows: распакуйте архив и замените файлы в папке программы (данные хранятся отдельно и сохранятся).',
+                  Text('Windows: установщик закроет программу и поставит новую версию поверх. Поля и настройки сохранятся.',
                       style: TextStyle(color: a.muted, fontSize: 12)),
               ]),
             ),

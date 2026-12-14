@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../app_bus.dart';
+import '../data/app_log.dart';
 import '../data/backup.dart';
 import '../data/updater.dart';
 import '../data/secure.dart';
@@ -56,7 +57,7 @@ class SettingsScreen extends StatelessWidget {
           item(Icons.eco, 'Агро', s.agroTab ? 'Вкладка включена: журнал, урожай, NDVI, севооборот, погода' : 'Вкладка скрыта',
               () => _Page('Агро', s, _agro)),
           item(Icons.straighten, 'Единицы и координаты', 'га, сотки, акры; градусы, UTM', () => _Page('Единицы и координаты', s, _units)),
-          item(Icons.map, 'Карта', 'Умный маркер, привязка, подписи, мини-карта', () => _Page('Карта', s, _map)),
+          item(Icons.map_outlined, 'Карта', 'Умный маркер, привязка, подписи, мини-карта', () => _Page('Карта', s, _map)),
           item(Icons.tune, 'Калибровка', 'Поправка GPS, смещение снимков и кадастра, компас', () => _CalibPage(settings: s)),
           item(Icons.explore, 'Компас', 'Поворот карты, калибровка', () => _CompassPage(settings: s)),
           item(Icons.satellite_alt, 'GPS и приёмник', 'Bluetooth / Wi-Fi RTK, усреднение, сигнал', () => _Page('GPS и приёмник', s, _gps)),
@@ -67,9 +68,10 @@ class SettingsScreen extends StatelessWidget {
               () => _FortPage(settings: s)),
           item(Icons.calendar_month, 'Сезоны', 'Текущий: ${s.currentSeason}', () => _Page('Сезоны', s, _seasons)),
           item(Icons.account_balance, 'Кадастр', 'НСПД (РФ), ЕГКН (РК), поиск и сравнение', () => _Page('Кадастр', s, _cadastre)),
-          item(Icons.layers, 'Свои слои карты', 'Снимки с дрона, WMS, XYZ', () => _Page('Свои слои карты', s, _layers)),
+          item(Icons.layers_outlined, 'Свои слои карты', 'Снимки с дрона, WMS, XYZ', () => _Page('Свои слои карты', s, _layers)),
           item(Icons.download_for_offline, 'Офлайн-карты', 'Кэш тайлов', () => _Page('Офлайн-карты', s, _offline)),
-          item(Icons.lock, 'Защита', s.lockEnabled ? 'PIN включён' : 'PIN, отпечаток, шифрование', () => _Page('Защита', s, _security)),
+          item(Icons.lock_outline, 'Защита', s.lockEnabled ? 'PIN включён' : 'PIN, отпечаток, шифрование', () => _Page('Защита', s, _security)),
+          item(Icons.bug_report_outlined, 'Отчёт об ошибке', 'Собрать журнал работы и отправить разработчику', () => _ReportPage(settings: s)),
           item(Icons.system_update, 'Обновление', 'Новая версия с GitHub: проверить, скачать, установить',
               () => UpdatePage(settings: s)),
           item(Icons.backup, 'Резервная копия и корзина', 'Сохранить и восстановить все данные', () => _Page('Резервная копия', s, _backup)),
@@ -136,6 +138,7 @@ List<Widget> _appearance(BuildContext c, AppSettings s, void Function(VoidCallba
         (2, 'Стекло (тёмная)', 'Полупрозрачные панели на фоне поля — как в «Автовесах» на ПК', Icons.dark_mode),
         (3, 'Солнце', 'Максимальная контрастность для яркого солнца', Icons.wb_sunny),
         (4, 'Ночь', 'Тёмная, тёплые приглушённые цвета и притемнённая карта — не слепит в кабине', Icons.nightlight),
+        (5, 'По солнцу', 'Днём «Поле», после заката «Ночь» — по времени восхода и заката в районе ваших полей', Icons.brightness_6),
       ])
         RadioListTile<int>(
           contentPadding: EdgeInsets.zero,
@@ -146,11 +149,30 @@ List<Widget> _appearance(BuildContext c, AppSettings s, void Function(VoidCallba
           subtitle: Text(sub),
           onChanged: (v) => set(() => s.themeMode = v ?? 0),
         ),
+      const SectionHeader('Размер шрифта', icon: Icons.format_size),
+      Row(children: [
+        const Text('А', style: TextStyle(fontSize: 13)),
+        Expanded(
+          child: Slider(
+            value: s.textScale.clamp(0.8, 1.6).toDouble(),
+            min: 0.8,
+            max: 1.6,
+            divisions: 16,
+            label: '${(s.textScale * 100).round()} %',
+            onChanged: (v) => set(() => s.textScale = (v * 20).round() / 20),
+          ),
+        ),
+        const Text('А', style: TextStyle(fontSize: 24)),
+      ]),
+      Text('Пример текста: Поле 1 · 125,4 га · пшеница яровая',
+          textScaler: TextScaler.linear(s.textScale.clamp(0.8, 1.6).toDouble())),
       const SectionHeader('Удобство', icon: Icons.touch_app),
       _switch('Режим «Кабина»', 'Крупные кнопки и точки контура, увеличенный шрифт — для работы в тракторе и в перчатках',
           s.cabMode, (v) => set(() => s.cabMode = v)),
       _switch('Крупный интерфейс', 'Большие кнопки и шрифт — для работы в перчатках и в технике', s.largeUi,
           (v) => set(() => s.largeUi = v)),
+      _switch('Режим «одна рука»', 'Поиск и все кнопки карты — внизу экрана, под большим пальцем', s.oneHand,
+          (v) => set(() => s.oneHand = v)),
       _switch('Плавающая карточка замера', 'Выключите — карточка прилипнет к низу экрана', s.floatingCard,
           (v) => set(() => s.floatingCard = v)),
       _switch('Вибрация', 'При добавлении точки, привязке и замыкании контура', s.haptics, (v) => set(() => s.haptics = v)),
@@ -219,7 +241,7 @@ List<Widget> _units(BuildContext c, AppSettings s, void Function(VoidCallback) s
 
 // ---------------- Карта ----------------
 List<Widget> _map(BuildContext c, AppSettings s, void Function(VoidCallback) set) => [
-      const SectionHeader('Рисование', icon: Icons.edit),
+      const SectionHeader('Рисование', icon: Icons.edit_outlined),
       _switch('Умный маркер', 'Прицел в центре экрана, точка ставится кнопкой — палец не закрывает место', s.smartMarker,
           (v) => set(() => s.smartMarker = v)),
       _switch('Привязка к вершинам соседних полей', 'Точка «прилипает» к углу соседнего поля — без щелей и наложений',
@@ -229,7 +251,7 @@ List<Widget> _map(BuildContext c, AppSettings s, void Function(VoidCallback) set
         Slider(value: s.snapPx, min: 8, max: 40, divisions: 16, onChanged: (v) => set(() => s.snapPx = v)),
       ],
       _switch('Длины сторон при рисовании', null, s.showEdgeLengths, (v) => set(() => s.showEdgeLengths = v)),
-      const SectionHeader('Отображение', icon: Icons.visibility),
+      const SectionHeader('Отображение', icon: Icons.visibility_outlined),
       _switch('Показывать сохранённые замеры', null, s.showSavedOnMap, (v) => set(() => s.showSavedOnMap = v)),
       _switch('Подписи площади на полях', null, s.showAreaLabels, (v) => set(() => s.showAreaLabels = v)),
       _switch('Легенда культур', null, s.showLegend, (v) => set(() => s.showLegend = v)),
@@ -958,7 +980,7 @@ class _FortPageState extends State<_FortPage> with SafeSetState {
             icon: const Icon(Icons.checklist),
             label: Text(s.fortVehicles.isEmpty ? 'Выбрать технику' : 'Изменить список техники'),
           ),
-          const SectionHeader('Карта', icon: Icons.map),
+          const SectionHeader('Карта', icon: Icons.map_outlined),
           _switch('Показывать технику на карте', 'Положение и скорость, обновляются автоматически', s.fortShowOnMap,
               (v) => _set(() => s.fortShowOnMap = v)),
           if (s.fortShowOnMap) ...[
@@ -1052,7 +1074,7 @@ class _CalibPageState extends State<_CalibPage> with SafeSetState {
         ),
         SimpleDialogOption(
           onPressed: () => Navigator.pop(ctx, 'poi'),
-          child: const ListTile(leading: Icon(Icons.place), title: Text('Выбрать сохранённую метку')),
+          child: const ListTile(leading: Icon(Icons.place_outlined), title: Text('Выбрать сохранённую метку')),
         ),
         SimpleDialogOption(
           onPressed: () => Navigator.pop(ctx, 'center'),
@@ -1147,10 +1169,10 @@ class _CalibPageState extends State<_CalibPage> with SafeSetState {
           InfoRow('Поправка на север', _m(north)),
           InfoRow('Точность замера', '±${r.accuracy.toStringAsFixed(2)} м (${r.samples} зам.)'),
           if (total > 30)
-            const Padding(
+            Padding(
               padding: EdgeInsets.only(top: 8),
               child: Text('Расхождение больше 30 м — проверьте, правильно ли выбрана точка.',
-                  style: TextStyle(color: Colors.orange)),
+                  style: TextStyle(color: Agro.of(context).warn)),
             ),
         ]),
         actions: [
@@ -1263,7 +1285,7 @@ class _CalibPageState extends State<_CalibPage> with SafeSetState {
             AppBus.tab.value = 0;
             AppBus.calibrateLayers.value++;
           },
-          icon: const Icon(Icons.map),
+          icon: const Icon(Icons.map_outlined),
           label: const Text('Калибровать на карте'),
         ),
         const SizedBox(height: 6),
@@ -1271,7 +1293,7 @@ class _CalibPageState extends State<_CalibPage> with SafeSetState {
         for (final e in s.layerOffsets.entries.toList())
           ListTile(
             contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.layers),
+            leading: const Icon(Icons.layers_outlined),
             title: Text(_layerName(e.key)),
             subtitle: Text('Восток ${_m(e.value[0])}, север ${_m(e.value[1])}'),
             trailing: IconButton(
@@ -1298,3 +1320,32 @@ const _baseNames = [
   'Схема OSM', 'Спутник Esri', 'Гибрид Esri', 'Рельеф', 'Яндекс схема', 'Яндекс спутник',
   'Яндекс гибрид', '2ГИС', 'Google спутник', 'Google гибрид', 'Bing спутник',
 ];
+
+/// Отчёт об ошибке: журнал работы программы без паролей и ключей.
+class _ReportPage extends StatelessWidget {
+  final AppSettings settings;
+  const _ReportPage({required this.settings});
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('Отчёт об ошибке')),
+        body: AgroBackground(
+          child: ListView(padding: const EdgeInsets.all(14), children: [
+            AgroBox(
+              title: 'Что попадёт в отчёт',
+              icon: Icons.bug_report_outlined,
+              child: Text('Ваше описание, версия программы и системы, число записей, основные настройки '
+                  '(без паролей, ключей и токенов) и последние 300 событий и ошибок программы.\n\n'
+                  'На телефоне отчёт откроется в «Поделиться» — отправьте его в WhatsApp, Telegram или почтой. '
+                  'На компьютере файл сохранится в «Документы\\FieldMeasure», а текст скопируется в буфер обмена.',
+                  style: TextStyle(color: Agro.of(context).muted)),
+            ),
+            FilledButton.icon(
+              onPressed: () => AppLog.sendReport(context, settings),
+              icon: const Icon(Icons.send),
+              label: const Text('Собрать отчёт'),
+            ),
+          ]),
+        ),
+      );
+}

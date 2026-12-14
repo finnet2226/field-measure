@@ -93,7 +93,7 @@ class ToolsScreen extends StatelessWidget {
               onTap: () => open(SlopeScreen(settings: s)),
             ),
             ToolTile(
-              icon: Icons.layers,
+              icon: Icons.layers_outlined,
               title: 'Наложения полей',
               subtitle: 'Где поля заходят друг на друга',
               onTap: () => open(OverlapsScreen(settings: s)),

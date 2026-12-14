@@ -597,7 +597,7 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> with SafeSetState {
                 icon: Icon(_recording ? Icons.pause : Icons.brush),
                 label: Text(_recording ? 'Пауза' : 'Учёт площади'),
               ),
-              OutlinedButton.icon(onPressed: _saveCoverage, icon: const Icon(Icons.save), label: const Text('Сохранить')),
+              OutlinedButton.icon(onPressed: _saveCoverage, icon: const Icon(Icons.save_outlined), label: const Text('Сохранить')),
               TextButton(
                 onPressed: () => setState(() {
                   _a = _b = null;

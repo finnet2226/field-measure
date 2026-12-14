@@ -74,7 +74,7 @@ class _TrashScreenState extends State<TrashScreen> with SafeSetState {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _items.isEmpty
-              ? const Center(child: Text('Корзина пуста'))
+              ? const EmptyState(icon: Icons.delete_outline, title: 'Корзина пуста', text: 'Удалённые замеры хранятся здесь 30 дней — их можно восстановить.')
               : ListView(padding: const EdgeInsets.all(12), children: [
                   const Padding(
                     padding: EdgeInsets.only(bottom: 8),

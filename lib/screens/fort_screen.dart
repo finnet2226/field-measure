@@ -401,7 +401,7 @@ class _VehicleSheetState extends State<_VehicleSheet> with SafeSetState {
                       Navigator.popUntil(context, (r) => r.isFirst);
                       AppBus.fitOnMap(t.points.map((e) => e.p).toList());
                     },
-                    icon: const Icon(Icons.map),
+                    icon: const Icon(Icons.map_outlined),
                     label: const Text('Показать на карте'),
                   ),
                   OutlinedButton.icon(
@@ -412,7 +412,7 @@ class _VehicleSheetState extends State<_VehicleSheet> with SafeSetState {
                     icon: const Icon(Icons.grid_view),
                     label: const Text('По полям'),
                   ),
-                  OutlinedButton.icon(onPressed: _saveRoute, icon: const Icon(Icons.save), label: const Text('Сохранить трек')),
+                  OutlinedButton.icon(onPressed: _saveRoute, icon: const Icon(Icons.save_outlined), label: const Text('Сохранить трек')),
                 ]),
               ],
             ]),

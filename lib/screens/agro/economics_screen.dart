@@ -297,7 +297,7 @@ class _FieldEconSheetState extends State<_FieldEconSheet> with SafeSetState {
         InfoRow('Выручка', e.revenue > 0 ? money(e.revenue, cur) : '—'),
         InfoRow('Маржа', e.revenue > 0 ? money(e.margin, cur) : '—'),
         if (e.costPerT != null) InfoRow('Себестоимость тонны', money(e.costPerT!, cur)),
-        if (e.missing.isNotEmpty) Text('Нет данных: ${e.missing.join(', ')}', style: TextStyle(color: Colors.orange.shade700)),
+        if (e.missing.isNotEmpty) Text('Нет данных: ${e.missing.join(', ')}', style: TextStyle(color: Agro.of(context).warn)),
         const SizedBox(height: 10),
         Text('Строки затрат', style: TextStyle(color: a.muted, fontWeight: FontWeight.w600)),
         for (final c in e.costs) InfoRow('${c.cat}: ${c.name}', money(c.sum, cur)),

@@ -586,7 +586,7 @@ class _RecordEditorState extends State<RecordEditor> with SafeSetState {
           const Spacer(),
           if (Platform.isAndroid || Platform.isIOS)
             IconButton(
-              icon: const Icon(Icons.photo_camera),
+              icon: const Icon(Icons.photo_camera_outlined),
               tooltip: 'Снять',
               onPressed: () => _addPhoto(ImageSource.camera),
             ),
@@ -637,13 +637,35 @@ class _RecordEditorState extends State<RecordEditor> with SafeSetState {
                   .toList(),
             ),
           ),
+        if (r.history.isNotEmpty)
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            leading: const Icon(Icons.history),
+            title: Text('История изменений (${r.history.length})'),
+            children: [
+              for (final h in r.history.reversed)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('${h['w'] ?? ''}'),
+                  subtitle: Text('${_when('${h['t']}')} · ${h['d'] ?? ''}'),
+                ),
+            ],
+          ),
         const SizedBox(height: 24),
         FilledButton.icon(
           onPressed: _save,
-          icon: const Icon(Icons.save),
+          icon: const Icon(Icons.save_outlined),
           label: const Text('Сохранить'),
         ),
       ]),
     );
+  }
+
+  static String _when(String iso) {
+    final d = DateTime.tryParse(iso)?.toLocal();
+    if (d == null) return iso;
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(d.day)}.${two(d.month)}.${d.year} ${two(d.hour)}:${two(d.minute)}';
   }
 }

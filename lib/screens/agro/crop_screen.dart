@@ -171,7 +171,7 @@ class _CropOverviewScreenState extends State<CropOverviewScreen> with SafeSetSta
   }
 }
 
-Color _waterColor(double pct, Agro a) => pct < 30 ? a.bad : (pct < 50 ? Colors.orange : a.good);
+Color _waterColor(double pct, Agro a) => pct < 30 ? a.bad : (pct < 50 ? a.warn : a.good);
 
 /// Одно поле: фазы, советы, влага, прогноз урожая.
 class CropScreen extends StatefulWidget {
