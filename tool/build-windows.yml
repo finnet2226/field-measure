@@ -41,18 +41,29 @@ jobs:
           }
           Rename-Item "$out/field_measure.exe" "Zamer poley.exe"
           Compress-Archive -Path $out -DestinationPath field-measure-windows.zip
-          echo "### 🖥️ Windows-версия готова" >> $env:GITHUB_STEP_SUMMARY
-          echo "Распакуйте архив и запустите «Zamer poley.exe» из папки ZamerPoley." >> $env:GITHUB_STEP_SUMMARY
-
-      - uses: actions/upload-artifact@v5
-        with:
-          name: field-measure-windows
-          path: field-measure-windows.zip
 
       - name: Версия
         id: rel
         shell: bash
         run: echo "v=$(grep -m1 '^version:' pubspec.yaml | sed 's/version:[[:space:]]*//; s/+.*//')" >> $GITHUB_OUTPUT
+
+      - name: Установщик (setup.exe)
+        env:
+          APP_VERSION: ${{ steps.rel.outputs.v }}
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc tool\windows\setup.iss
+          Move-Item dist\field-measure-setup.exe "field-measure-${env:APP_VERSION}-windows-setup.exe"
+          echo "### 🖥️ Windows-версия готова" >> $env:GITHUB_STEP_SUMMARY
+          echo "Установщик: field-measure-${env:APP_VERSION}-windows-setup.exe (ярлык на рабочем столе). Без установки: архив field-measure-windows.zip." >> $env:GITHUB_STEP_SUMMARY
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: field-measure-windows
+          path: |
+            field-measure-windows.zip
+            field-measure-*-windows-setup.exe
 
       - name: Добавить в релиз
         continue-on-error: true # релиз создаёт сборка APK; если её ещё нет — пропускаем
@@ -62,5 +73,7 @@ jobs:
           name: Замер полей ${{ steps.rel.outputs.v }}
           body_path: tool/release_notes.md
           make_latest: true
-          files: field-measure-windows.zip
+          files: |
+            field-measure-windows.zip
+            field-measure-*-windows-setup.exe
 

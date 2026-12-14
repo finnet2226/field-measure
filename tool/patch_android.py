@@ -29,6 +29,7 @@ perms = [
     "android.permission.USE_BIOMETRIC",
     "android.permission.VIBRATE",
     "android.permission.REQUEST_INSTALL_PACKAGES",
+    "android.permission.ACCESS_NETWORK_STATE",
 ]
 legacy_bt = [
     "android.permission.BLUETOOTH",

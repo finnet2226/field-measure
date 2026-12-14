@@ -52,6 +52,8 @@ class MainActivity : FlutterFragmentActivity() {
                     result.success(true)
                 }
                 "abis" -> result.success(Build.SUPPORTED_ABIS.toList())
+                "netInfo" -> result.success(netInfo())
+                "charging" -> result.success(isCharging())
                 "installApk" -> result.success(installApk(call.argument<String>("path") ?: ""))
                 "beep" -> {
                     beep(call.argument<Int>("ms") ?: 180)
@@ -70,6 +72,42 @@ class MainActivity : FlutterFragmentActivity() {
                     sink = null
                 }
             })
+    }
+
+    /** Сеть: есть ли интернет, Wi-Fi/кабель, безлимитная (не мобильная) ли сеть. */
+    @Suppress("DEPRECATION")
+    private fun netInfo(): Map<String, Boolean> {
+        return try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                val ni = cm.activeNetworkInfo
+                val wifi = ni?.type == android.net.ConnectivityManager.TYPE_WIFI
+                return mapOf("online" to (ni?.isConnected == true), "wifi" to wifi, "unmetered" to wifi)
+            }
+            val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+            val online = caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            val wifi = caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true ||
+                caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) == true
+            val unmetered = caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+            mapOf("online" to online, "wifi" to wifi, "unmetered" to unmetered)
+        } catch (e: Exception) {
+            mapOf("online" to true, "wifi" to false, "unmetered" to false)
+        }
+    }
+
+    /** Телефон на зарядке. */
+    private fun isCharging(): Boolean {
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                (getSystemService(Context.BATTERY_SERVICE) as android.os.BatteryManager).isCharging
+            } else {
+                val i = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val st = i?.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1) ?: -1
+                st == android.os.BatteryManager.BATTERY_STATUS_CHARGING || st == android.os.BatteryManager.BATTERY_STATUS_FULL
+            }
+        } catch (e: Exception) {
+            false
+        }
     }
 
     /** Установка загруженного обновления поверх текущей версии. */

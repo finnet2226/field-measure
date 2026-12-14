@@ -11,6 +11,7 @@ import 'package:field_measure/agro/rotation_engine.dart';
 import 'package:field_measure/agro/weather.dart';
 import 'package:field_measure/agro/zones.dart';
 import 'package:field_measure/data/storage.dart';
+import 'package:field_measure/data/updater.dart';
 import 'package:field_measure/fort/field_work.dart';
 import 'package:field_measure/fort/fort_client.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -321,5 +322,13 @@ void main() {
     expect(r.canUnmerge, isTrue);
     expect(FieldRecord.fromJson(r.mergedFrom[1]).name, 'Б');
     expect(FieldRecord.fromJson(a.toJson()).hidden, isFalse);
+  });
+
+  test('Сравнение версий сборок', () {
+    expect(Updater.compare('4.7.1-b1553292', '4.7.0'), greaterThan(0));
+    expect(Updater.compare('4.7.1-b1553300', '4.7.1-b1553292'), greaterThan(0));
+    expect(Updater.compare('4.7.1-b1553292', '4.7.1-b1553292'), 0);
+    expect(Updater.compare('4.10.0', '4.9.9-b9999999'), greaterThan(0));
+    expect(Updater.pretty('4.7.1-b1553292'), '4.7.1 (сборка 1553292)');
   });
 }
