@@ -71,7 +71,7 @@ class _UpdatePageState extends State<UpdatePage> with SafeSetState {
       setState(() {
         _info = u;
         _latest = u == null;
-        _status = u == null ? 'У вас последняя версия ($appVersion)' : 'Доступна версия ${u.version}';
+        _status = u == null ? 'У вас последняя версия: ${Updater.pretty(appVersion)}' : 'Доступна версия ${Updater.pretty(u.version)}';
       });
     } catch (e) {
       setState(() => _status = '$e');
@@ -139,7 +139,7 @@ class _UpdatePageState extends State<UpdatePage> with SafeSetState {
       body: AgroBackground(
         child: ListView(padding: const EdgeInsets.all(14), children: [
           AgroBox(
-            title: 'Установлена версия $appVersion',
+            title: 'Установлена версия ${Updater.pretty(appVersion)}',
             icon: Icons.system_update,
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               if (_busy && _progress == null) const LinearProgressIndicator(),
@@ -163,7 +163,7 @@ class _UpdatePageState extends State<UpdatePage> with SafeSetState {
           ),
           if (u != null)
             AgroBox(
-              title: 'Новая версия ${u.version}',
+              title: 'Новая версия ${Updater.pretty(u.version)}',
               icon: Icons.new_releases,
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 if (u.date != null)
@@ -274,7 +274,7 @@ class _UpdateWatcherState extends State<UpdateWatcher> {
       if (u == null || !mounted) return;
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
         duration: const Duration(seconds: 12),
-        content: Text('Доступна новая версия ${u.version}'),
+        content: Text('Доступна новая версия ${Updater.pretty(u.version)}'),
         action: SnackBarAction(
           label: 'Обновить',
           onPressed: () => Navigator.push(

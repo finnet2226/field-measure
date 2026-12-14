@@ -42,16 +42,32 @@ class Updater {
   static const tokenKey = 'gh_token';
   static const _ch = MethodChannel('fm/native');
 
-  /// Сравнение версий «4.7.0» и «4.10.1»: >0 — a новее.
+  /// Сравнение версий «4.7.1-b1500000» и «4.10.0»: >0 — a новее.
+  /// Сначала номер версии, при равенстве — номер сборки (b…).
   static int compare(String a, String b) {
-    List<int> p(String v) =>
-        v.replaceFirst(RegExp(r'^[vV]'), '').split(RegExp(r'[.+\-]')).map((e) => int.tryParse(e) ?? 0).toList();
+    List<int> p(String v) {
+      final s = v.trim().replaceFirst(RegExp(r'^[vV]'), '');
+      final base = s.split(RegExp(r'[-+]')).first.split('.').map((e) => int.tryParse(e) ?? 0).toList();
+      while (base.length < 3) {
+        base.add(0);
+      }
+      final b = RegExp(r'-b(\d+)').firstMatch(s);
+      return [...base.take(3), int.tryParse(b?.group(1) ?? '') ?? 0];
+    }
+
     final x = p(a), y = p(b);
-    for (var i = 0; i < 3; i++) {
-      final d = (i < x.length ? x[i] : 0) - (i < y.length ? y[i] : 0);
+    for (var i = 0; i < 4; i++) {
+      final d = x[i] - y[i];
       if (d != 0) return d;
     }
     return 0;
+  }
+
+  /// Версия для показа: «4.7.1 (сборка 1500000)».
+  static String pretty(String v) {
+    final m = RegExp(r'^v?([0-9.]+)(?:-b(\d+))?').firstMatch(v.trim());
+    if (m == null) return v;
+    return m.group(2) == null ? m.group(1)! : '${m.group(1)} (сборка ${m.group(2)})';
   }
 
   static String _repo(AppSettings s) {

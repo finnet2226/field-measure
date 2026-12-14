@@ -5,6 +5,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../app_bus.dart';
 import '../data/backup.dart';
+import '../data/updater.dart';
 import '../data/secure.dart';
 import '../data/storage.dart';
 import '../data/units.dart';
@@ -77,7 +78,7 @@ class SettingsScreen extends StatelessWidget {
             child: Column(children: [
               ClipRRect(borderRadius: BorderRadius.circular(16), child: Image.asset('assets/logo_round.png', width: 72)),
               const SizedBox(height: 6),
-              Text('Замер полей · версия $appVersion', style: const TextStyle(fontWeight: FontWeight.w600)),
+              Text('Замер полей · версия ${Updater.pretty(appVersion)}', style: const TextStyle(fontWeight: FontWeight.w600)),
               const SizedBox(height: 2),
               Text('Разработано К(Ф)Х Осёнов', style: TextStyle(color: Agro.of(context).muted)),
             ]),
