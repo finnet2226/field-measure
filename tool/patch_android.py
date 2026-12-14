@@ -9,6 +9,10 @@ import shutil
 
 COMPILE_SDK = 36
 
+# ---------- номер сборки ----------
+import stamp_version
+stamp_version.stamp(pathlib.Path(".").resolve())
+
 # ---------- AndroidManifest ----------
 p = pathlib.Path("android/app/src/main/AndroidManifest.xml")
 s = p.read_text(encoding="utf-8")

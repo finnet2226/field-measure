@@ -3,6 +3,9 @@
 import pathlib, re, shutil
 
 root = pathlib.Path(__file__).resolve().parent.parent
+
+import stamp_version  # номер сборки — тот же, что у APK этого коммита
+stamp_version.stamp(root)
 win = root / 'windows' / 'runner'
 
 # Иконка
