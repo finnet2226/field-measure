@@ -8,6 +8,8 @@ on:
 jobs:
   android:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # публикация релиза для обновления из приложения
     env:
       HAS_KEY: ${{ secrets.KEYSTORE_BASE64 != '' }}
     steps:
@@ -17,15 +19,15 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-    
+
       - name: Кэш Gradle
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-${{ runner.os }}-v1                   
-    
+          key: gradle-${{ runner.os }}-v1
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -74,8 +76,8 @@ jobs:
             echo "Обновления ставятся поверх. Отпечаток: \`$FP\`" >> $GITHUB_STEP_SUMMARY
           else
             echo "### ⚠️ Нет ключа подписи (секрет KEYSTORE_BASE64)" >> $GITHUB_STEP_SUMMARY
-            echo "APK подписан случайным ключом — поверх старой версии не встанет." >> $GITHUB_STEP_SUMMARY
-            echo "::warning::Нет секрета KEYSTORE_BASE64"
+            echo "APK подписан случайным временным ключом — обновить поверх старой версии НЕЛЬЗЯ. Создайте ключ: Actions → «Создать ключ подписи». Отпечаток: \`$FP\`" >> $GITHUB_STEP_SUMMARY
+            echo "::warning::Нет секрета KEYSTORE_BASE64 — APK не обновится поверх старого"
           fi
 
       - uses: actions/upload-artifact@v5
@@ -85,3 +87,25 @@ jobs:
             build/app/outputs/flutter-apk/app-release.apk
             build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
             build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+
+      - name: Файлы релиза
+        id: rel
+        run: |
+          V=$(grep -m1 '^version:' pubspec.yaml | sed 's/version:[[:space:]]*//; s/+.*//')
+          echo "v=$V" >> $GITHUB_OUTPUT
+          mkdir -p release
+          D=build/app/outputs/flutter-apk
+          cp $D/app-arm64-v8a-release.apk release/field-measure-$V-arm64-v8a.apk
+          cp $D/app-armeabi-v7a-release.apk release/field-measure-$V-armeabi-v7a.apk
+          cp $D/app-release.apk release/field-measure-$V-universal.apk
+
+      - name: Релиз (обновление из приложения)
+        if: env.HAS_KEY == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.rel.outputs.v }}
+          name: Замер полей ${{ steps.rel.outputs.v }}
+          body_path: tool/release_notes.md
+          make_latest: true
+          files: release/*.apk
+
