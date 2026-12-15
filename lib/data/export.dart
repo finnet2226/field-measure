@@ -11,6 +11,7 @@ import 'shapefile.dart';
 import 'storage.dart';
 import 'xlsx.dart';
 import 'app_dirs.dart';
+import 'text_fix.dart';
 
 enum ExportFormat { xlsx, kml, kmz, geojson, csv, gpx, shp, dxf }
 
@@ -255,8 +256,8 @@ List<FieldRecord> parseKml(String kml) {
       RegExp('<$t[^>]*>([\\s\\S]*?)</$t>', caseSensitive: false).firstMatch(src)?.group(1);
   for (final m in pm.allMatches(kml)) {
     final s = m.group(0)!;
-    var name = (tag(s, 'name') ?? 'Импорт ${++n}').replaceAll(RegExp(r'<!\[CDATA\[|\]\]>'), '').trim();
-    final desc = (tag(s, 'description') ?? '').replaceAll(RegExp(r'<!\[CDATA\[|\]\]>'), '').trim();
+    var name = unescapeXml((tag(s, 'name') ?? 'Импорт ${++n}').replaceAll(RegExp(r'<!\[CDATA\[|\]\]>'), '').trim());
+    final desc = unescapeXml((tag(s, 'description') ?? '').replaceAll(RegExp(r'<!\[CDATA\[|\]\]>'), '').trim());
     MeasureType type;
     String? coords;
     final kmlParts = <FieldPart>[];

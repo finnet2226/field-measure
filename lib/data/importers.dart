@@ -10,6 +10,7 @@ import '../cadastre/cadastre.dart' show fromMerc;
 import '../geo/utm.dart';
 import 'export.dart';
 import 'storage.dart';
+import 'text_fix.dart';
 
 /// Выбор одного или нескольких файлов и импорт:
 /// KML, KMZ, GeoJSON, Shapefile (ZIP или .shp+.dbf+.prj), DXF, GPX, CSV.
@@ -36,7 +37,7 @@ Future<List<FieldRecord>?> importNamedFiles(BuildContext context, Map<String, Ui
     }
     if (inner.keys.any((k) => k.endsWith('.shp'))) return parseShapefileSet(inner);
     if (inner.keys.any((k) => k.endsWith('.kml'))) {
-      return parseKml(utf8.decode(inner.entries.firstWhere((e) => e.key.endsWith('.kml')).value, allowMalformed: true));
+      return parseKml(decodeXmlBytes(inner.entries.firstWhere((e) => e.key.endsWith('.kml')).value));
     }
     throw Exception('В архиве нет .shp или .kml');
   }
@@ -50,7 +51,7 @@ Future<List<FieldRecord>?> importNamedFiles(BuildContext context, Map<String, Ui
       final arch = ZipDecoder().decodeBytes(bytes);
       for (final af in arch.files) {
         if (af.name.toLowerCase().endsWith('.kml')) {
-          out.addAll(parseKml(utf8.decode(af.content as List<int>, allowMalformed: true)));
+          out.addAll(parseKml(decodeXmlBytes(af.content as List<int>)));
           break;
         }
       }
@@ -67,11 +68,11 @@ Future<List<FieldRecord>?> importNamedFiles(BuildContext context, Map<String, Ui
       }
       out.addAll(parseDxf(text, zone: zone, south: south));
     } else if (name.endsWith('.gpx')) {
-      out.addAll(parseGpx(_decodeText(bytes)));
+      out.addAll(parseGpx(decodeXmlBytes(bytes)));
     } else if (name.endsWith('.csv') || name.endsWith('.txt')) {
       out.addAll(parseCsv(_decodeText(bytes)));
     } else {
-      final text = _decodeText(bytes);
+      final text = name.endsWith('.kml') ? decodeXmlBytes(bytes) : _decodeText(bytes);
       if (name.endsWith('.json') || name.endsWith('.geojson') || text.trimLeft().startsWith('{')) {
         out.addAll(parseGeoJson(text));
       } else {

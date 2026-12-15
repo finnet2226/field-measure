@@ -25,6 +25,20 @@ class SyncService {
   String message = '';
   DateTime? lastOk;
 
+  /// Кто ещё был на связи через облако: устройство → время (в т. ч. «Учёт хозяйства»).
+  final peers = <String, DateTime>{};
+
+  /// Журнал конфликтов: одно и то же поле изменили на двух устройствах между синхронизациями.
+  final conflicts = <String>[];
+  void _conflict(String name, bool keptRemote) {
+    final t = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    conflicts.insert(0,
+        '${two(t.day)}.${two(t.month)} ${two(t.hour)}:${two(t.minute)} · «$name» изменено на двух устройствах — оставлена ${keptRemote ? 'версия с другого устройства (более новая)' : 'версия этого устройства (более новая)'}');
+    if (conflicts.length > 50) conflicts.removeRange(50, conflicts.length);
+    AppLog.add('sync', 'конфликт: $name');
+  }
+
   AppSettings? _s;
   Timer? _debounce, _periodic;
   bool _running = false, _again = false, _applying = false;
@@ -111,7 +125,17 @@ class SyncService {
             for (final e in ((remote['fieldsTomb'] as Map?) ?? const {}).entries)
               if (e.value is num) '${e.key}': (e.value as num).toInt(),
           };
-          final n = await FieldStore.mergeRemote(fields, tomb);
+          final pr = remote['peers'];
+          if (pr is Map) {
+            for (final e in pr.entries) {
+              final t = DateTime.tryParse('${e.value}');
+              if (t != null && '${e.key}' != FieldStore.device) peers['${e.key}'] = t;
+            }
+          }
+          final dev = '${remote['device'] ?? ''}';
+          final at = DateTime.tryParse('${remote['at'] ?? ''}');
+          if (dev.isNotEmpty && dev != FieldStore.device && at != null) peers[dev] = at;
+          final n = await FieldStore.mergeRemote(fields, tomb, since: lastOk, onConflict: _conflict);
           final ag = remote['agro'];
           if (ag is Map) await AgroStore.mergeRemote(AgroData.fromJson(ag.cast<String, dynamic>()));
           if (n > 0) AppBus.changed();
@@ -127,6 +151,10 @@ class SyncService {
         'fields': (await FieldStore.loadAll()).map((e) => e.toJson()).toList(),
         'fieldsTomb': await FieldStore.tomb(),
         'agro': (await AgroStore.load()).toJson(),
+        'peers': {
+          for (final e in peers.entries) e.key: e.value.toIso8601String(),
+          FieldStore.device: DateTime.now().toIso8601String(),
+        },
       };
       await Cloud.upload(s, fileName, utf8.encode(jsonEncode(out)));
       lastOk = DateTime.now();

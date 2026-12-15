@@ -36,8 +36,10 @@ class WorkEntry {
   String rateUnit; // кг/га, л/га, т/га, шт/га
   double areaHa;
   String note;
-  String source; // '' вручную, 'fort' — из Fort Monitor
+  String source; // '' вручную, 'fort' — из Fort Monitor, 'guide' — из агроуказателя
   int m; // время последнего изменения (мс) — для синхронизации устройств
+  /// Контур обработанного участка по GPS (кольца [[широта, долгота], …]); пусто — не записан.
+  List<List<List<double>>> contour;
 
   WorkEntry({
     required this.id,
@@ -56,7 +58,8 @@ class WorkEntry {
     this.note = '',
     this.source = '',
     this.m = 0,
-  });
+    List<List<List<double>>>? contour,
+  }) : contour = contour ?? [];
 
   /// Общий расход за работу (норма × площадь).
   double? get total => rate == null ? null : rate! * areaHa;
@@ -78,6 +81,7 @@ class WorkEntry {
         'note': note,
         'source': source,
         if (m > 0) 'm': m,
+        if (contour.isNotEmpty) 'contour': contour,
       };
 
   factory WorkEntry.fromJson(Map<String, dynamic> j) => WorkEntry(
@@ -97,7 +101,25 @@ class WorkEntry {
         note: '${j['note'] ?? ''}',
         source: '${j['source'] ?? ''}',
         m: ((j['m'] ?? 0) as num).toInt(),
+        contour: _contourOf(j['contour']),
       );
+}
+
+/// Контур из JSON: кольца точек [широта, долгота]; испорченные точки пропускаются.
+List<List<List<double>>> _contourOf(dynamic raw) {
+  final out = <List<List<double>>>[];
+  if (raw is! List) return out;
+  for (final ring in raw) {
+    if (ring is! List) continue;
+    final pts = <List<double>>[];
+    for (final p in ring) {
+      if (p is List && p.length >= 2 && p[0] is num && p[1] is num) {
+        pts.add([(p[0] as num).toDouble(), (p[1] as num).toDouble()]);
+      }
+    }
+    if (pts.length >= 3) out.add(pts);
+  }
+  return out;
 }
 
 /// Рейс с поля (взвешивание).

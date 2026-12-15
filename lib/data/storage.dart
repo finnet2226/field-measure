@@ -452,7 +452,10 @@ class FieldStore {
 
   /// Слияние с данными другого устройства: по каждому полю остаётся более свежая версия.
   /// Возвращает число изменённых локально записей.
-  static Future<int> mergeRemote(List<FieldRecord> remote, Map<String, int> remoteTomb) async {
+  /// [since] — время прошлой удачной синхронизации: если запись изменили и здесь, и на другом устройстве
+  /// после неё, это конфликт; остаётся более свежая версия, а о конфликте сообщается в [onConflict].
+  static Future<int> mergeRemote(List<FieldRecord> remote, Map<String, int> remoteTomb,
+      {DateTime? since, void Function(String name, bool keptRemote)? onConflict}) async {
     final tb = {...await FieldStore.tomb(), ...remoteTomb};
     var changed = 0;
     await _modify((all) {
@@ -466,8 +469,12 @@ class FieldStore {
           all.add(r);
           changed++;
         } else if (r.updated.isAfter(all[i].updated)) {
+          if (since != null && all[i].updated.isAfter(since) && r.updated.isAfter(since)) onConflict?.call(r.name, true);
           all[i] = r;
           changed++;
+        } else if (since != null && r.updated.isAfter(since) && all[i].updated.isAfter(r.updated) &&
+            jsonEncode(r.toJson()) != jsonEncode(all[i].toJson())) {
+          onConflict?.call(all[i].name, false);
         }
       }
       final before = all.length;
