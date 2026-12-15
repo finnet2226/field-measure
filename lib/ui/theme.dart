@@ -1,6 +1,15 @@
 import 'package:flutter/material.dart';
 
 /// Фирменные цвета «Автовесов» (ИП К(Ф)Х Осёнов А.Н.).
+/// Смысловые цвета — одинаковые во всех программах комплекса («Автовесы», «Учёт хозяйства», «Замер поля»):
+/// зелёный — всё хорошо, жёлтый — внимание, красный — проблема, синий — к сведению.
+class SemColors {
+  static const ok = Color(0xFF2E9E5B);
+  static const warn = Color(0xFFD9A21B);
+  static const bad = Color(0xFFD64545);
+  static const info = Color(0xFF2F7FD1);
+}
+
 class Brand {
   static const deep = Color(0xFF214537); // шапка
   static const green = Color(0xFF2E5A3C); // основная кнопка

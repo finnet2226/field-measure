@@ -205,7 +205,7 @@ class _RotationScreenState extends State<RotationScreen> with SafeSetState {
       : s >= 55
           ? Colors.lightGreen
           : s >= 35
-              ? Colors.orange
+              ? SemColors.warn
               : Colors.red;
 
   Widget _scoreBadge(int s) => Container(
@@ -293,7 +293,7 @@ class _RotationScreenState extends State<RotationScreen> with SafeSetState {
   Widget _finding(Finding x) {
     final (IconData ic, Color col) = switch (x.sev) {
       Severity.critical => (Icons.dangerous, Colors.red),
-      Severity.warning => (Icons.warning_amber, Colors.orange),
+      Severity.warning => (Icons.warning_amber, SemColors.warn),
       Severity.info => (Icons.info_outline, Colors.blueGrey),
       Severity.good => (Icons.check_circle_outline, Colors.green),
     };

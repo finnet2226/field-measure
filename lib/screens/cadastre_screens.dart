@@ -278,7 +278,7 @@ class _CompareScreenState extends State<CompareScreen> with SafeSetState {
           _Leg(Colors.yellow, 'граница участка'),
           _Leg(Colors.white, 'моё поле'),
           _Leg(Colors.red, 'поле за границей участка'),
-          _Leg(Colors.orange, 'участок не обрабатывается'),
+          _Leg(SemColors.warn, 'участок не обрабатывается'),
         ]),
         const SizedBox(height: 12),
         if (_err != null) Text('Ошибка расчёта: $_err'),

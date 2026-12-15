@@ -1555,7 +1555,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
     final a = Agro.of(context);
     // линия разреза
     for (final p in _cutPts) {
-      out.add(Marker(point: p, width: 16, height: 16, child: _dot(Colors.redAccent, 14)));
+      out.add(Marker(point: p, width: 16, height: 16, child: _dot(SemColors.bad, 14)));
     }
     for (final p in _holeDraft) {
       out.add(Marker(point: p, width: 16, height: 16, child: _dot(Colors.cyanAccent, 14)));
@@ -1670,7 +1670,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
                 width: (sel ? 24.0 : (i == 0 ? 20.0 : 15.0)) * (_s.cabMode ? 1.4 : 1.0),
                 height: (sel ? 24.0 : (i == 0 ? 20.0 : 15.0)) * (_s.cabMode ? 1.4 : 1.0),
                 decoration: BoxDecoration(
-                  color: sel ? Colors.orange : (i == 0 ? Colors.red : Colors.white),
+                  color: sel ? SemColors.warn : (i == 0 ? Colors.red : Colors.white),
                   shape: BoxShape.circle,
                   border: Border.all(color: Colors.black87, width: 2),
                   boxShadow: const [BoxShadow(color: Colors.black38, blurRadius: 3)],
@@ -1749,7 +1749,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
                   width: sel ? 20 : 13,
                   height: sel ? 20 : 13,
                   decoration: BoxDecoration(
-                    color: sel ? Colors.orange : Colors.cyanAccent,
+                    color: sel ? SemColors.warn : Colors.cyanAccent,
                     shape: BoxShape.circle,
                     border: Border.all(color: Colors.black87, width: 2),
                   ),
@@ -2372,7 +2372,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
         ),
       if (_pts.length >= 2 && (!isArea || _pts.length == 2) && _cutFor == null)
         Polyline(points: _pts, color: Colors.yellowAccent, strokeWidth: 3),
-      if (_cutPts.length >= 2) Polyline(points: _cutPts, color: Colors.redAccent, strokeWidth: 3),
+      if (_cutPts.length >= 2) Polyline(points: _cutPts, color: SemColors.bad, strokeWidth: 3),
       if (_holeDraft.length == 2) Polyline(points: _holeDraft, color: Colors.cyanAccent, strokeWidth: 2),
     ];
 
@@ -2510,7 +2510,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
                   height: _calibKey == 'gps' ? 34.0 : 24.0,
                   child: Container(
                     decoration: BoxDecoration(
-                      color: _calibKey == 'gps' ? Colors.orange : Colors.blue,
+                      color: _calibKey == 'gps' ? SemColors.warn : Colors.blue,
                       shape: BoxShape.circle,
                       border: Border.all(color: Colors.white, width: 3),
                       boxShadow: const [BoxShadow(color: Colors.black45, blurRadius: 4)],
@@ -2622,7 +2622,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
                       size: 18,
                       color: _fix!.accuracy <= 5
                           ? Colors.green
-                          : (_fix!.accuracy <= _s.gpsMinAccuracy ? Colors.orange : Colors.red)),
+                          : (_fix!.accuracy <= _s.gpsMinAccuracy ? SemColors.warn : Colors.red)),
                   const SizedBox(width: 6),
                   Text('±${_fix!.accuracy.toStringAsFixed(_fix!.accuracy < 1 ? 2 : 1)} м · ${_fix!.qualityName}'
                       '${_paused ? ' · ПАУЗА' : ''}'
@@ -2640,12 +2640,12 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
           child: FloatingActionButton.small(
             heroTag: 'north',
             tooltip: 'Север вверху / поворот по компасу',
-            backgroundColor: _followHeading ? Colors.orange : a.mapPanel,
+            backgroundColor: _followHeading ? SemColors.warn : a.mapPanel,
             foregroundColor: a.onMapPanel,
             onPressed: _toggleCompass,
             child: Transform.rotate(
               angle: _rotation * math.pi / 180,
-              child: const Icon(Icons.navigation, color: Colors.redAccent),
+              child: const Icon(Icons.navigation, color: SemColors.bad),
             ),
           ),
         ),
@@ -2707,7 +2707,7 @@ class _MapScreenState extends State<MapScreen> with SafeSetState {
               FloatingActionButton.small(
                 heroTag: 'smarttoggle',
                 tooltip: 'Умный маркер (прицел в центре)',
-                backgroundColor: _s.smartMarker ? Colors.orange : a.mapPanel,
+                backgroundColor: _s.smartMarker ? SemColors.warn : a.mapPanel,
                 foregroundColor: _s.smartMarker ? Colors.white : a.onMapPanel,
                 onPressed: () {
                   setState(() {

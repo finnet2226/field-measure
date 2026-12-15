@@ -310,6 +310,7 @@ class _WorkEditorState extends State<WorkEditor> with SafeSetState {
       areaHa: parseNum(_area.text) ?? haOf(f),
       note: _note.text.trim(),
       source: e?.source ?? '',
+      contour: e?.contour,
     );
     Navigator.pop(context, w);
   }
@@ -409,7 +410,10 @@ class _WorkEditorState extends State<WorkEditor> with SafeSetState {
         TextField(
           controller: _area,
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          decoration: const InputDecoration(labelText: 'Обработанная площадь, га'),
+          decoration: InputDecoration(
+            labelText: 'Обработанная площадь, га',
+            helperText: (e?.contour.isNotEmpty ?? false) ? 'Площадь и контур записаны по GPS (агроуказатель)' : null,
+          ),
         ),
         TextField(controller: _machine, decoration: const InputDecoration(labelText: 'Техника / агрегат')),
         _suggest(_machine, _recent((w) => w.machine)),

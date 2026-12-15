@@ -191,7 +191,7 @@ class _WeatherScreenState extends State<WeatherScreen> with SafeSetState {
                 const SizedBox(height: 6),
                 LineChart(
                   points: [for (final d in cl.daily) (d.$1, d.$2)],
-                  color: Colors.orange,
+                  color: SemColors.warn,
                   height: 140,
                   fmtY: (v) => '${v.round()}°',
                 ),
@@ -227,7 +227,7 @@ class _WeatherScreenState extends State<WeatherScreen> with SafeSetState {
           Builder(builder: (ctx) {
             final (r, why) = sprayRating(fc.hours, i);
             final h = fc.hours[i];
-            final col = r == 0 ? Colors.green : (r == 1 ? Colors.amber : Colors.red);
+            final col = r == 0 ? Colors.green : (r == 1 ? SemColors.warn : Colors.red);
             return InkWell(
               onTap: () => showDialog(
                 context: ctx,

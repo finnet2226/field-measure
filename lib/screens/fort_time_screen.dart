@@ -227,7 +227,7 @@ class _FortTimeScreenState extends State<FortTimeScreen> with SafeSetState {
         child: Row(children: [
           seg(work, Colors.green),
           seg(tr, Colors.blue),
-          seg(sf, Colors.amber),
+          seg(sf, SemColors.warn),
           seg(idle, Colors.red),
         ]),
       );
@@ -244,7 +244,7 @@ class _FortTimeScreenState extends State<FortTimeScreen> with SafeSetState {
         Wrap(spacing: 12, runSpacing: 2, children: [
           _leg(Colors.green, 'работа ${fmtDur(work)}'),
           _leg(Colors.blue, 'переезды ${fmtDur(tr)}'),
-          _leg(Colors.amber, 'стоянки на поле ${fmtDur(sf)}'),
+          _leg(SemColors.warn, 'стоянки на поле ${fmtDur(sf)}'),
           _leg(Colors.red, 'простои ${fmtDur(idle)}'),
         ]),
         InfoRow('Пробег', '${km.toStringAsFixed(1)} км'),

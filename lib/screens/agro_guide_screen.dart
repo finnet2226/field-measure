@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 
+import '../agro/agro_store.dart';
 import '../data/storage.dart';
 import '../data/units.dart';
 import '../geo/geom_ops.dart';
@@ -16,6 +17,7 @@ import '../map/layers.dart';
 import '../ui/theme.dart';
 import '../ui/widgets.dart';
 import 'agro/agro_common.dart' show seasonFields, pickField;
+import 'agro/journal_screen.dart' show WorkEditor;
 
 /// «Агроуказатель»: параллельное вождение по линиям AB и учёт обработанной площади.
 class AgroGuideScreen extends StatefulWidget {
@@ -318,6 +320,48 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> with SafeSetState {
     });
   }
 
+  /// Обработанный участок → запись журнала работ с площадью и контуром по GPS.
+  /// Через синхронизацию запись попадает в «Учёт хозяйства» (план/факт работ по полю).
+  Future<void> _saveWork() async {
+    if (_chunks.isEmpty) {
+      toast(context, 'Ещё ничего не обработано');
+      return;
+    }
+    var field = _field;
+    if (field == null) {
+      final list = await seasonFields(widget.settings.currentSeason);
+      if (!mounted) return;
+      field = await pickField(context, list, title: 'Для какого поля работа?');
+      if (field == null || !mounted) return;
+    }
+    final shapes = unionAll(_chunks);
+    final area = sumArea(shapes);
+    final draft = WorkEntry(
+      id: AgroStore.newId(),
+      fieldId: field.id,
+      lineage: field.lineage,
+      season: field.season,
+      date: DateTime.now(),
+      kind: WorkKind.tillage,
+      areaHa: double.parse((area / 10000).toStringAsFixed(2)),
+      note: 'Записано агроуказателем, ширина агрегата ${_w.toStringAsFixed(1)} м',
+      source: 'guide',
+      contour: [
+        for (final sh in shapes) [for (final p in sh.outer) [p.latitude, p.longitude]],
+      ],
+    );
+    final res = await Navigator.push<WorkEntry>(
+      context,
+      MaterialPageRoute(builder: (_) => WorkEditor(settings: widget.settings, entry: draft, field: field)),
+    );
+    if (res == null) return;
+    final d = await AgroStore.load();
+    d.works.removeWhere((e) => e.id == res.id);
+    d.works.add(res);
+    await AgroStore.save(d);
+    if (mounted) toast(context, 'Работа записана в журнал');
+  }
+
   Future<void> _editWidth() async {
     final c = TextEditingController(text: _w.toStringAsFixed(1));
     final v = await showDialog<double>(
@@ -395,6 +439,11 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> with SafeSetState {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Агроуказатель'), actions: [
+        IconButton(
+          tooltip: 'Записать обработанный участок в журнал работ',
+          onPressed: _chunks.isEmpty ? null : _saveWork,
+          icon: const Icon(Icons.playlist_add_check),
+        ),
         IconButton(
           tooltip: 'Ширина агрегата',
           onPressed: _editWidth,
@@ -516,7 +565,7 @@ class _AgroGuideScreenState extends State<AgroGuideScreen> with SafeSetState {
               child: FloatingActionButton.small(
                 heroTag: 'follow',
                 onPressed: () => setState(() => _follow = true),
-                backgroundColor: _follow ? Colors.orange : null,
+                backgroundColor: _follow ? SemColors.warn : null,
                 child: const Icon(Icons.gps_fixed),
               ),
             ),

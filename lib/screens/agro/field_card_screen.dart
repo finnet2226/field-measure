@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../agro/agro_store.dart';
 import '../../agro/economics.dart';
 import '../../app_bus.dart';
+import '../../data/farm_bridge.dart';
 import '../../data/storage.dart';
 import '../../data/units.dart';
 import '../../ui/field_thumb.dart';
@@ -78,6 +79,22 @@ class _FieldCardScreenState extends State<FieldCardScreen> with SafeSetState {
       child: Scaffold(
         appBar: AppBar(
           title: Text(f.name),
+          actions: [
+            if (FarmBridge.supported)
+              FutureBuilder<int?>(
+                future: FarmBridge.farmPort(),
+                builder: (context, snap) => snap.data == null
+                    ? const SizedBox.shrink()
+                    : IconButton(
+                        tooltip: 'Открыть в «Учёте хозяйства»',
+                        icon: const Icon(Icons.open_in_new),
+                        onPressed: () async {
+                          final ok = await FarmBridge.openInFarm(f.lineage);
+                          if (!ok && context.mounted) toast(context, '«Учёт хозяйства» не запущен на этом компьютере');
+                        },
+                      ),
+              ),
+          ],
           bottom: const TabBar(isScrollable: true, tabAlignment: TabAlignment.start, tabs: [
             Tab(text: 'Обзор'),
             Tab(text: 'Журнал'),

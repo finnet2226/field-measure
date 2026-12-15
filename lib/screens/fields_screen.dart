@@ -6,6 +6,7 @@ import '../data/crops.dart';
 import '../data/export.dart';
 import '../data/importers.dart';
 import '../data/storage.dart';
+import '../data/text_fix.dart';
 import '../data/units.dart';
 import '../geo/geom_ops.dart';
 import '../ui/field_thumb.dart';
@@ -15,6 +16,7 @@ import '../ui/widgets.dart';
 import 'agro/agro_common.dart' show cropColor, haOf;
 import 'agro/field_card_screen.dart';
 import 'record_editor.dart';
+import 'repair_names_screen.dart';
 import 'trash_screen.dart';
 
 enum _Sort { date, name, area, crop, group, ndvi, yieldCha }
@@ -879,7 +881,7 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
                 ],
               )
             : AppBar(
-                title: Text(_archive ? 'Архив' : 'Мои замеры'),
+                title: Text(_archive ? 'Архив' : 'Поля и замеры'),
                 actions: [
                   const SyncStatusButton(),
                   IconButton(
@@ -901,7 +903,9 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
                     icon: const Icon(Icons.sort),
                     tooltip: 'Сортировка и вид',
                     onSelected: (v) {
-                      if (v == 'group') {
+                      if (v == 'repair') {
+                        Navigator.push(context, MaterialPageRoute(builder: (_) => const RepairNamesScreen()));
+                      } else if (v == 'group') {
                         setState(() => _grouped = !_grouped);
                       } else if (v == 'grid') {
                         setState(() => s.fieldsGrid = !s.fieldsGrid);
@@ -916,6 +920,8 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
                       const PopupMenuDivider(),
                       CheckedPopupMenuItem(value: 'group', checked: _grouped, child: const Text('Группировать по группам')),
                       CheckedPopupMenuItem(value: 'grid', checked: s.fieldsGrid, child: const Text('Плитка с крупными контурами')),
+                      const PopupMenuDivider(),
+                      const PopupMenuItem(value: 'repair', child: Text('Починить названия («???» вместо букв)')),
                     ],
                   ),
                 ],
@@ -987,6 +993,14 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
                       ),
                   ]),
                 ),
+                if (_all.any((e) => looksBroken(e.name)))
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.healing, color: SemColors.warn),
+                    title: Text('Испорченные названия: ${_all.where((e) => looksBroken(e.name)).length}'),
+                    subtitle: const Text('Знаки «?» вместо букв — нажмите, чтобы починить'),
+                    onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const RepairNamesScreen())),
+                  ),
                 ListTile(
                   dense: true,
                   title: Text('Итого: ${_totals(vis)}'),

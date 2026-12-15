@@ -194,7 +194,7 @@ class _FortFieldsScreenState extends State<FortFieldsScreen> with SafeSetState {
                           child: LinearProgressIndicator(
                             value: fw.pct / 100,
                             minHeight: 8,
-                            color: fw.pct >= 95 ? a.good : (fw.pct >= 60 ? Colors.orange : a.bad),
+                            color: fw.pct >= 95 ? a.good : (fw.pct >= 60 ? SemColors.warn : a.bad),
                           ),
                         ),
                         const SizedBox(height: 3),

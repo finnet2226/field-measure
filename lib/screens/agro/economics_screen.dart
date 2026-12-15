@@ -136,7 +136,7 @@ class _EconomicsScreenState extends State<EconomicsScreen> with SafeSetState {
                 ),
                 if (missing.isNotEmpty)
                   AgroBox(
-                    topColor: Colors.orange,
+                    topColor: SemColors.warn,
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       const Text('Для точного расчёта не хватает:', style: TextStyle(fontWeight: FontWeight.w700)),
                       Text(missing.take(8).join(', ') + (missing.length > 8 ? ' и ещё ${missing.length - 8}' : '')),

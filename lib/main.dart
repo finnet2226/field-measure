@@ -1,6 +1,9 @@
 import 'dart:async';
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:window_manager/window_manager.dart';
 
 import 'app_bus.dart';
 import 'agro/fires.dart';
@@ -9,6 +12,7 @@ import 'cadastre/cad_watch.dart';
 import 'data/app_log.dart';
 import 'data/cloud.dart';
 import 'data/device_state.dart';
+import 'data/farm_bridge.dart';
 import 'data/sync.dart';
 import 'data/secure.dart';
 import 'data/storage.dart';
@@ -16,6 +20,7 @@ import 'fort/fort_service.dart';
 import 'gps/position.dart';
 import 'map/tiles.dart';
 import 'screens/agro/agro_screen.dart';
+import 'screens/agro/field_card_screen.dart';
 import 'screens/fields_screen.dart';
 import 'screens/onboarding_screen.dart';
 import 'screens/lock_screen.dart';
@@ -67,6 +72,7 @@ Future<void> main() async {
   }
 
   SyncService.instance.init(settings);
+  FarmBridge.start(); // «Открыть в Замер поля» из «Учёта хозяйства» (Windows)
 
   Future.delayed(const Duration(seconds: 25), background);
   Timer.periodic(const Duration(hours: 3), (_) => background());
@@ -231,7 +237,7 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   static const _all = <int, (IconData, IconData, String)>{
     0: (Icons.map_outlined, Icons.map, 'Карта'),
-    1: (Icons.grass_outlined, Icons.grass, 'Замеры'),
+    1: (Icons.grass_outlined, Icons.grass, 'Поля'),
     4: (Icons.eco_outlined, Icons.eco, 'Агро'),
     2: (Icons.handyman_outlined, Icons.handyman, 'Инструменты'),
     3: (Icons.settings_outlined, Icons.settings, 'Настройки'),
@@ -241,6 +247,35 @@ class _HomeShellState extends State<HomeShell> {
   final Set<int> _built = {0};
 
   AppSettings get settings => widget.settings;
+
+  @override
+  void initState() {
+    super.initState();
+    FarmBridge.openField.addListener(_openRequested);
+  }
+
+  @override
+  void dispose() {
+    FarmBridge.openField.removeListener(_openRequested);
+    super.dispose();
+  }
+
+  /// «Учёт хозяйства» попросил открыть поле: окно наверх, карточка поля (сезон — самый свежий).
+  Future<void> _openRequested() async {
+    final lineage = FarmBridge.openField.value;
+    if (lineage == null || !mounted) return;
+    if (Platform.isWindows) {
+      try {
+        await windowManager.show();
+        await windowManager.focus();
+      } catch (_) {}
+    }
+    final all = (await FieldStore.load()).where((f) => f.lineage == lineage || f.id == lineage).toList()
+      ..sort((a, b) => b.season.compareTo(a.season));
+    if (all.isEmpty || !mounted) return;
+    AppBus.tab.value = 1;
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => FieldCardScreen(settings: settings, field: all.first)));
+  }
 
   Widget _lazy(int i, Widget Function() make) => _built.contains(i) ? make() : const SizedBox.shrink();
 

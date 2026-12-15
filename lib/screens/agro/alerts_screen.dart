@@ -69,7 +69,7 @@ class _WeatherAlertsScreenState extends State<WeatherAlertsScreen> with SafeSetS
           for (final x in l ?? <WxAlert>[])
             AgroBox(
               margin: const EdgeInsets.only(bottom: 8),
-              topColor: x.level == 2 ? Colors.red : Colors.orange,
+              topColor: x.level == 2 ? Colors.red : SemColors.warn,
               child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(x.icon, style: const TextStyle(fontSize: 28)),
                 const SizedBox(width: 10),

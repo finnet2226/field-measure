@@ -158,7 +158,7 @@ class _CadWatchScreenState extends State<CadWatchScreen> with SafeSetState {
                   for (final e in d.cadEvents.take(30))
                     AgroBox(
                       margin: const EdgeInsets.only(bottom: 8),
-                      topColor: Colors.orange,
+                      topColor: SemColors.warn,
                       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                         Text('${e['name']} · ${e['cad']}', style: const TextStyle(fontWeight: FontWeight.w700)),
                         Text(_dt('${e['at']}'), style: TextStyle(color: a.muted, fontSize: 12)),
