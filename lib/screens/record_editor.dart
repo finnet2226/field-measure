@@ -174,6 +174,7 @@ class _RecordEditorState extends State<RecordEditor> with SafeSetState {
     final old = (await FieldStore.load())
         .where((e) =>
             e.id != r.id &&
+            !e.isSown &&
             (e.parentId == r.id || (e.parentId.isEmpty && e.season == r.season && e.name.startsWith('${r.name} — загонка '))))
         .toList();
     if (old.isNotEmpty) {

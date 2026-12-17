@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:latlong2/latlong.dart';
 
 import '../agro/agro_store.dart';
 import '../app_bus.dart';
@@ -61,7 +62,7 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
     if (!identical(_kidsOf, _all)) {
       final m = <String, List<FieldRecord>>{};
       for (final e in _all) {
-        if (e.isStrip) m.putIfAbsent(e.parentId, () => []).add(e);
+        if (e.isPlainStrip) m.putIfAbsent(e.parentId, () => []).add(e);
       }
       for (final l in m.values) {
         l.sort((a, b) => _stripNo(a).compareTo(_stripNo(b)));
@@ -70,6 +71,15 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
       _kidsOf = _all;
     }
     return _kids;
+  }
+
+  /// Контур «фактически посеяно» по id поля (у поля одного сезона он один).
+  Map<String, FieldRecord> get _sown {
+    final m = <String, FieldRecord>{};
+    for (final e in _all) {
+      if (e.isSown) m[e.parentId] = e;
+    }
+    return m;
   }
 
   AppSettings get s => widget.settings;
@@ -596,6 +606,8 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
                     AppBus.showOnMap(FieldAction([f], edit: true));
                   case 'card':
                     _openCard(f);
+                  case 'sown':
+                    _sownSheet(f);
                   case 'export':
                     _export([f]);
                 }
@@ -606,6 +618,8 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
                   const PopupMenuItem(value: 'edit', child: Text('Изменить контур')),
                 const PopupMenuItem(
                     value: 'card', child: Text('Карточка: группа, сезон, фото, высоты, загонки')),
+                if (f.type == MeasureType.area && !f.isStrip)
+                  const PopupMenuItem(value: 'sown', child: Text('Фактически посеяно и базовые границы')),
                 const PopupMenuItem(value: 'export', child: Text('Экспорт')),
                 if (s.agroTab && f.type == MeasureType.area)
                   const PopupMenuItem(value: 'agro', child: Text('Агро-карточка: журнал, NDVI, урожай, экономика')),
@@ -637,6 +651,8 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
             child: ListTile(
                 leading: Icon(f.hidden ? Icons.visibility_outlined : Icons.visibility_off),
                 title: Text(f.hidden ? 'Показывать на карте' : 'Скрыть на карте'))),
+        if (f.type == MeasureType.area && !f.isStrip)
+          const PopupMenuItem(value: 'sown', child: ListTile(leading: Icon(Icons.grass), title: Text('Фактически посеяно, базовые границы'))),
         const PopupMenuItem(value: 'export', child: ListTile(leading: Icon(Icons.ios_share), title: Text('Экспорт'))),
         const PopupMenuItem(value: 'select', child: ListTile(leading: Icon(Icons.check_box_outlined), title: Text('Выбрать'))),
         if (f.canUnmerge)
@@ -655,6 +671,8 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
         _openAgro(f);
       case 'hide':
         _setHidden([f], !f.hidden);
+      case 'sown':
+        _sownSheet(f);
       case 'export':
         _export([f]);
       case 'select':
@@ -768,11 +786,14 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
   /// Поле и под ним — раскрывающийся список его загонок.
   List<Widget> _withStrips(FieldRecord f) {
     final kids = (_strips[f.id] ?? const <FieldRecord>[]).where((e) => e.archived == f.archived).toList();
-    if (kids.isEmpty) return [_tile(f)];
+    final sown = _sown[f.id];
+    final sownRow = sown == null ? null : _sownTile(f, sown);
+    if (kids.isEmpty) return [_tile(f), if (sownRow != null) sownRow];
     final open = _openStrips.contains(f.id);
     final sum = kids.fold<double>(0, (a, e) => a + e.area);
     return [
       _tile(f),
+      if (sownRow != null) sownRow,
       Padding(
         padding: const EdgeInsets.only(left: 40),
         child: ListTile(
@@ -793,6 +814,173 @@ class _FieldsScreenState extends State<FieldsScreen> with SafeSetState {
       if (open)
         for (final k in kids) Padding(padding: const EdgeInsets.only(left: 40), child: _tile(k)),
     ];
+  }
+
+  /// Строка под полем: фактически посеянная площадь сезона.
+  Widget _sownTile(FieldRecord f, FieldRecord k) {
+    final pct = f.area > 0 ? k.area / f.area * 100 : 0.0;
+    final rest = f.area - k.area;
+    return Padding(
+      padding: const EdgeInsets.only(left: 40),
+      child: ListTile(
+        dense: true,
+        leading: const Icon(Icons.grass, size: 20, color: Color(0xFFFF6F00)),
+        title: Text('Фактически посеяно: ${fmtArea(k.area, s.areaUnit)} · ${pct.toStringAsFixed(0)}% границ поля'),
+        subtitle: Text(rest > 1 ? 'Не засеяно: ${fmtArea(rest, s.areaUnit)}' : 'Засеяно всё поле'),
+        trailing: IconButton(
+          tooltip: 'Изменить контур посева на карте',
+          icon: const Icon(Icons.edit_outlined, size: 20),
+          onPressed: () => AppBus.showOnMap(FieldAction([k], edit: true)),
+        ),
+        onTap: () => AppBus.showOnMap(FieldAction([f, k])),
+      ),
+    );
+  }
+
+  /// Создаёт контур «фактически посеяно» на основе границ поля (его потом можно подрезать на карте).
+  Future<FieldRecord> _sownCreate(FieldRecord f) async {
+    List<LatLng> cp(List<LatLng> l) => List<LatLng>.of(l);
+    final rec = FieldRecord(
+      id: FieldStore.newId(),
+      name: '${f.name} — посеяно ${f.season.isEmpty ? '' : f.season}'.trim(),
+      type: MeasureType.area,
+      points: cp(f.points),
+      holes: [for (final h in f.holes) cp(h)],
+      parts: [for (final p in f.parts) FieldPart(cp(p.outer), [for (final h in p.holes) cp(h)])],
+      created: DateTime.now(),
+      group: f.group,
+      season: f.season,
+      crop: f.crop,
+      parentId: f.id,
+      role: 'sown',
+      lineage: f.lineage,
+      color: 0xFFFF6F00,
+      dashed: true,
+      fillOpacity: 0.35,
+      hatch: 1,
+      note: 'Фактически посеянная площадь сезона ${f.season}',
+    );
+    rec.logChange('Создан контур «фактически посеяно»');
+    await FieldStore.upsert(rec);
+    AppBus.changed();
+    await _reload();
+    return rec;
+  }
+
+  /// «Фактически посеяно» и базовые границы поля.
+  Future<void> _sownSheet(FieldRecord f) async {
+    final cur = _sown[f.id];
+    final others = _all.where((e) => e.lineage == f.lineage && e.id != f.id && !e.isStrip && e.type == MeasureType.area).toList()
+      ..sort((a, b) => a.season.compareTo(b.season));
+    final act = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 4),
+              child: Text('${f.name} · сезон ${f.season.isEmpty ? '—' : f.season}', style: Theme.of(ctx).textTheme.titleMedium),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+              child: Text(
+                'Границы поля: ${fmtArea(f.area, s.areaUnit)}'
+                '${cur == null ? '\nФактически посеяно: контур не задан' : '\nФактически посеяно: ${fmtArea(cur.area, s.areaUnit)} '
+                    '(${f.area > 0 ? (cur.area / f.area * 100).toStringAsFixed(0) : '—'}% границ поля)'}',
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 4, 20, 0),
+              child: Text('Фактически посеяно (этот сезон)', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+            if (cur == null) ...[
+              ListTile(
+                  leading: const Icon(Icons.draw_outlined),
+                  title: const Text('Нарисовать на карте'),
+                  subtitle: const Text('Контур создаётся по границам поля, вершины подрезаются на карте'),
+                  onTap: () => Navigator.pop(ctx, 'draw')),
+              ListTile(
+                  leading: const Icon(Icons.crop_square),
+                  title: const Text('Посеяно всё поле'),
+                  subtitle: const Text('Копия границ поля без правки'),
+                  onTap: () => Navigator.pop(ctx, 'all')),
+            ] else ...[
+              ListTile(leading: const Icon(Icons.edit_outlined), title: const Text('Изменить контур на карте'), onTap: () => Navigator.pop(ctx, 'draw')),
+              ListTile(leading: const Icon(Icons.map_outlined), title: const Text('Показать поле и посев на карте'), onTap: () => Navigator.pop(ctx, 'show')),
+              ListTile(leading: const Icon(Icons.restart_alt), title: const Text('Сбросить к границам поля'), onTap: () => Navigator.pop(ctx, 'reset')),
+              ListTile(leading: const Icon(Icons.delete_outline), title: const Text('Удалить контур посева'), onTap: () => Navigator.pop(ctx, 'remove')),
+            ],
+            const Divider(),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 4, 20, 0),
+              child: Text('Базовые границы поля', style: TextStyle(fontWeight: FontWeight.bold)),
+            ),
+            ListTile(
+              leading: const Icon(Icons.layers_outlined),
+              enabled: others.isNotEmpty,
+              title: const Text('Сделать эти границы базовыми для всех сезонов'),
+              subtitle: Text(others.isEmpty
+                  ? 'У поля один сезон. Новые сезоны («Копировать в сезон») получают границы поля'
+                  : 'Контур, вырезы и части перейдут в сезоны: ${others.map((e) => e.season.isEmpty ? '—' : e.season).join(', ')}'),
+              onTap: others.isEmpty ? null : () => Navigator.pop(ctx, 'base'),
+            ),
+            const SizedBox(height: 8),
+          ]),
+        ),
+      ),
+    );
+    if (act == null || !mounted) return;
+    switch (act) {
+      case 'draw':
+        final r = cur ?? await _sownCreate(f);
+        AppBus.showOnMap(FieldAction([r], edit: true));
+      case 'all':
+        await _sownCreate(f);
+        _toast('Контур посева создан: всё поле, ${fmtArea(f.area, s.areaUnit)}');
+      case 'show':
+        AppBus.showOnMap(FieldAction([f, cur!]));
+      case 'reset':
+        if (!await _confirm('Сбросить контур посева к границам поля?', 'Нарисованный контур будет заменён копией границ поля.')) return;
+        await FieldStore.remove(cur!.id);
+        await _sownCreate(f);
+        _toast('Контур посева сброшен к границам поля');
+      case 'remove':
+        if (!await _confirm('Удалить контур посева?', 'Контур «фактически посеяно» этого сезона уйдёт в корзину на 30 дней.')) return;
+        await FieldStore.remove(cur!.id);
+        AppBus.changed();
+        await _reload();
+      case 'base':
+        if (!await _confirm('Сделать границы базовыми?',
+            'Контур, вырезы и части сезона ${f.season} заменят границы в сезонах: ${others.map((e) => e.season).join(', ')}. '
+            'Контуры «фактически посеяно» не меняются.')) return;
+        for (final o in others) {
+          o.points = List<LatLng>.of(f.points);
+          o.holes = [for (final h in f.holes) List<LatLng>.of(h)];
+          o.parts = [for (final p in f.parts) FieldPart(List<LatLng>.of(p.outer), [for (final h in p.holes) List<LatLng>.of(h)])];
+          o.updated = DateTime.now();
+          o.logChange('Базовые границы из сезона ${f.season}');
+        }
+        await FieldStore.upsertAll(others);
+        AppBus.changed();
+        await _reload();
+        _toast('Базовые границы применены: сезонов ${others.length}');
+    }
+  }
+
+  Future<bool> _confirm(String title, String text) async {
+    final r = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: Text(text),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Отмена')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Да')),
+        ],
+      ),
+    );
+    return r == true;
   }
 
   int _stripNo(FieldRecord r) => int.tryParse(RegExp(r'(\d+)\s*$').firstMatch(r.name)?.group(1) ?? '') ?? 0;
