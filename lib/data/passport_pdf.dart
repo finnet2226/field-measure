@@ -172,7 +172,8 @@ Future<Uint8List> fieldPassportPdf(FieldRecord f, List<FieldRecord> all, AppSett
   final ndvi = d.ndvi[f.id] ?? const <NdviPoint>[];
   final cad = d.cadWatch[f.id];
   final econ = fieldEconomics(f, d);
-  final strips = all.where((x) => x.parentId == f.id).toList();
+  final strips = all.where((x) => x.parentId == f.id && !x.isSown).toList();
+  final sown = all.where((x) => x.parentId == f.id && x.isSown).firstOrNull;
   // прошлые урожаи этого поля
   final pastYields = <(String, String, double)>[];
   for (final r in all.where((x) => x.lineage == f.lineage && x.id != f.id)) {
@@ -212,6 +213,10 @@ Future<Uint8List> fieldPassportPdf(FieldRecord f, List<FieldRecord> all, AppSett
       _kv('Центр поля', '${c.latitude.toStringAsFixed(6)}, ${c.longitude.toStringAsFixed(6)}'),
       if (f.group.isNotEmpty) _kv('Группа', f.group),
       _kv('Культура сезона', f.crop.isEmpty ? '—' : f.crop),
+      if (sown != null) ...[
+        _kv('Фактически посеяно', '${(sown.area / 10000).toStringAsFixed(2)} га (${ha > 0 ? (sown.area / 10000 / ha * 100).toStringAsFixed(0) : '—'}% границ поля)'),
+        _kv('Не засеяно', '${((ha - sown.area / 10000).clamp(0, double.infinity)).toStringAsFixed(2)} га'),
+      ],
       if (strips.isNotEmpty)
         _kv('Загонки', '${strips.length} шт., ${(strips.fold<double>(0, (a, x) => a + x.area) / 10000).toStringAsFixed(2)} га'),
       if (f.note.isNotEmpty) _kv('Заметка', f.note),

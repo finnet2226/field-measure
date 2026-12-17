@@ -73,6 +73,7 @@ class FieldRecord {
   DateTime? deletedAt; // в корзине
   List<FieldPart> parts; // дополнительные части (объединённые поля)
   String parentId; // загонка: id поля, к которому она относится
+  String role; // '' — обычная запись, 'sown' — фактически посеянная площадь поля в этом сезоне
   bool hidden; // не показывать на карте (остаётся в списке)
   List<Map<String, dynamic>> mergedFrom; // исходные поля объединения — для разъединения
   List<Map<String, dynamic>> history; // журнал изменений: {t: время, d: устройство, w: что изменено}
@@ -100,6 +101,7 @@ class FieldRecord {
     this.deletedAt,
     List<FieldPart>? parts,
     this.parentId = '',
+    this.role = '',
     this.hidden = false,
     List<Map<String, dynamic>>? mergedFrom,
     List<Map<String, dynamic>>? history,
@@ -163,6 +165,12 @@ class FieldRecord {
   /// Загонка, выделенная из поля.
   bool get isStrip => parentId.isNotEmpty;
 
+  /// Контур «фактически посеяно» (привязан к полю и сезону; в списках и расчётах полей не участвует, как и загонка).
+  bool get isSown => role == 'sown';
+
+  /// Загонка без контура посева.
+  bool get isPlainStrip => isStrip && !isSown;
+
   /// Поле получено объединением и может быть разъединено.
   bool get canUnmerge => mergedFrom.isNotEmpty;
 
@@ -225,6 +233,7 @@ class FieldRecord {
         'deletedAt': deletedAt?.toIso8601String(),
         'parts': parts.map((p) => p.toJson()).toList(),
         if (parentId.isNotEmpty) 'parent': parentId,
+        if (role.isNotEmpty) 'role': role,
         if (hidden) 'hidden': true,
         if (mergedFrom.isNotEmpty) 'merged': mergedFrom,
         if (history.isNotEmpty) 'hist': history,
@@ -258,6 +267,7 @@ class FieldRecord {
         deletedAt: j['deletedAt'] == null ? null : DateTime.parse(j['deletedAt'] as String),
         parts: ((j['parts'] ?? []) as List).map((e) => FieldPart.fromJson((e as Map).cast<String, dynamic>())).toList(),
         parentId: (j['parent'] ?? '') as String,
+        role: (j['role'] ?? '') as String,
         hidden: (j['hidden'] ?? false) as bool,
         mergedFrom: [for (final m in (j['merged'] ?? const []) as List) (m as Map).cast<String, dynamic>()],
         history: [for (final m in (j['hist'] ?? const []) as List) (m as Map).cast<String, dynamic>()],
