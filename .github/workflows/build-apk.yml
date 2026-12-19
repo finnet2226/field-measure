@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, test/github-updates]
   workflow_dispatch:
 
 jobs:
@@ -100,7 +100,7 @@ jobs:
           cp $D/app-release.apk release/field-measure-$V-universal.apk
 
       - name: Релиз (обновление из приложения)
-        if: env.HAS_KEY == 'true'
+        if: env.HAS_KEY == 'true' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.rel.outputs.v }}

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../version.dart';
@@ -15,7 +16,8 @@ class ReleaseAsset {
   final String name;
   final int size;
   final String url; // browser_download_url
-  ReleaseAsset(this.id, this.name, this.size, this.url);
+  final String digest;
+  ReleaseAsset(this.id, this.name, this.size, this.url, [this.digest = '']);
 }
 
 /// Найденная новая версия.
@@ -91,6 +93,7 @@ class Updater {
     final c = _client();
     try {
       final rq = await c.getUrl(u);
+      rq.followRedirects = false;
       h.forEach(rq.headers.set);
       final rs = await rq.close().timeout(const Duration(seconds: 30));
       return (rs.statusCode, await rs.transform(utf8.decoder).join());
@@ -102,6 +105,7 @@ class Updater {
   /// Последний релиз. null — новее текущей версии нет.
   static Future<UpdateInfo?> check(AppSettings s, {bool force = false}) async {
     final repo = _repo(s);
+    if (!RegExp(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$').hasMatch(repo)) throw UpdateError('Неверный репозиторий');
     final (code, body) = await _get(Uri.parse('https://api.github.com/repos/$repo/releases/latest'), await _headers());
     s.updateLastCheck = DateTime.now().millisecondsSinceEpoch;
     await s.save();
@@ -117,7 +121,7 @@ class Updater {
     final j = jsonDecode(body) as Map<String, dynamic>;
     final tag = '${j['tag_name'] ?? ''}';
     final ver = tag.replaceFirst(RegExp(r'^[vV]'), '');
-    if (ver.isEmpty) throw UpdateError('У релиза нет номера версии');
+    if (ver.isEmpty || j['draft'] == true || j['prerelease'] == true) throw UpdateError('Нет стабильного релиза');
     if (!force && compare(ver, appVersion) <= 0) return null;
     return UpdateInfo(
       ver,
@@ -127,7 +131,7 @@ class Updater {
       DateTime.tryParse('${j['published_at']}'),
       [
         for (final a in (j['assets'] as List? ?? const []).whereType<Map>())
-          ReleaseAsset((a['id'] as num).toInt(), '${a['name']}', (a['size'] as num? ?? 0).toInt(), '${a['browser_download_url']}'),
+          ReleaseAsset((a['id'] as num).toInt(), '${a['name']}', (a['size'] as num? ?? 0).toInt(), '${a['browser_download_url']}', '${a['digest'] ?? ''}'),
       ],
     );
   }
@@ -157,12 +161,14 @@ class Updater {
   static Future<File> download(ReleaseAsset a, void Function(double) progress) async {
     final dir = Directory('${(await getTemporaryDirectory()).path}${Platform.pathSeparator}updates');
     await dir.create(recursive: true);
-    for (final old in dir.listSync()) {
-      try {
-        old.deleteSync(recursive: true);
-      } catch (_) {}
+    if (!RegExp(r'^[A-Za-z0-9_.-]+$').hasMatch(a.name) || a.name == '.' || a.name == '..' || !RegExp(r'^sha256:[a-f0-9]{64}$').hasMatch(a.digest) || a.size <= 0 || a.size > 500 * 1024 * 1024) {
+      throw UpdateError('Некорректный файл релиза или нет контрольной суммы');
     }
     final file = File('${dir.path}${Platform.pathSeparator}${a.name}');
+    Future<bool> valid(File f) async => await f.exists() && await f.length() == a.size &&
+        'sha256:${await sha256.bind(f.openRead()).first}' == a.digest;
+    if (await valid(file)) { progress(1); return file; }
+    final part = File('${file.path}.part');
     final h = await _headers(binary: true);
     final hasToken = h.containsKey('Authorization');
     var uri = hasToken ? Uri.parse('https://api.github.com/repos/${a.url.split('/')[3]}/${a.url.split('/')[4]}/releases/assets/${a.id}') : Uri.parse(a.url);
@@ -172,7 +178,8 @@ class Updater {
       for (var hop = 0; hop < 6; hop++) {
         final rq = await c.getUrl(uri);
         rq.followRedirects = false;
-        if (uri.host.endsWith('github.com')) {
+        if (uri.scheme != 'https') throw UpdateError('Небезопасная ссылка');
+        if (uri.host == 'api.github.com' || uri.host == 'github.com') {
           h.forEach(rq.headers.set);
         } else {
           rq.headers.set('User-Agent', h['User-Agent']!);
@@ -190,23 +197,27 @@ class Updater {
           throw UpdateError('Загрузка: ответ ${rs.statusCode}');
         }
         final total = rs.contentLength > 0 ? rs.contentLength : a.size;
-        final sink = file.openWrite();
+        final sink = part.openWrite();
         var got = 0;
         try {
           await for (final chunk in rs) {
             sink.add(chunk);
             got += chunk.length;
+            if (got > a.size) throw UpdateError('Размер файла превышен');
             if (total > 0) progress(got / total);
           }
         } finally {
           await sink.close();
         }
         if (a.size > 0 && got != a.size) throw UpdateError('Файл загрузился не полностью ($got из ${a.size} байт)');
-        return file;
+        if (!await valid(part)) throw UpdateError('Контрольная сумма файла не совпала');
+        if (await file.exists()) await file.delete();
+        return await part.rename(file.path);
       }
       throw UpdateError('Слишком много переадресаций');
     } finally {
       c.close(force: true);
+      if (await part.exists()) await part.delete();
     }
   }
 

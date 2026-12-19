@@ -1,5 +1,8 @@
 name: Создать ключ подписи
 
+# Запускается вручную ОДИН раз. Нужен секрет KEY_PASSWORD (Settings → Secrets → Actions).
+# Результат: файл KEYSTORE_BASE64.txt в Artifacts — его содержимое вставить в секрет KEYSTORE_BASE64,
+# затем артефакт удалить.
 on:
   workflow_dispatch:
 

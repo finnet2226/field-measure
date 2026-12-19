@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../agro/agro_store.dart';
 import '../app_bus.dart';
+import '../screens/farm_updates.dart';
 import 'app_log.dart';
 import 'cloud.dart';
 import 'device_state.dart';
@@ -43,10 +44,11 @@ class SyncService {
   Timer? _debounce, _periodic;
   bool _running = false, _again = false, _applying = false;
 
-  bool get enabled => _s != null && _s!.syncEnabled && _s!.cloudLogin.isNotEmpty;
+  bool get enabled => _s != null && (FarmUpdates.fieldReady || (_s!.syncEnabled && _s!.cloudLogin.isNotEmpty));
 
   void init(AppSettings s) {
     _s = s;
+    FarmUpdates.onPair=(){_refreshIdle();unawaited(syncNow());};
     lastOk = DateTime.tryParse(s.syncLast);
     AppBus.dataChanged.addListener(_onLocalChange);
     AgroStore.changed.addListener(_onLocalChange);
@@ -104,7 +106,18 @@ class SyncService {
       message = 'Синхронизация…';
       // 1. снимок из облака
       Map<String, dynamic>? remote;
-      try {
+      final farm=await FarmUpdates.config();
+      final farmOn=farm?['field_key'] is String;
+      int revision=0;
+      if(farmOn){
+        final res=await FarmUpdates.request(farm!['url'] as String,'/api/v1/field-sync',token:farm!['field_key'] as String);
+        revision=res['revision'] as int;
+        remote=res['snapshot']==null?null:Map<String,dynamic>.from(res['snapshot'] as Map);
+        if(remote==null && s.syncEnabled && s.cloudLogin.isNotEmpty){
+          final old=await Cloud.downloadOrNull(s,fileName);
+          if(old!=null)remote=Map<String,dynamic>.from(jsonDecode(utf8.decode(old)) as Map);
+        }
+      }else try {
         final raw = await Cloud.downloadOrNull(s, fileName);
         if (raw != null) remote = jsonDecode(utf8.decode(raw)) as Map<String, dynamic>;
       } on FormatException {
@@ -156,12 +169,16 @@ class SyncService {
           FieldStore.device: DateTime.now().toIso8601String(),
         },
       };
-      await Cloud.upload(s, fileName, utf8.encode(jsonEncode(out)));
+      if(farmOn){
+        await FarmUpdates.request(farm!['url'] as String,'/api/v1/field-sync',token:farm!['field_key'] as String,method:'PUT',body:{'revision':revision,'snapshot':out});
+      }else{
+        await Cloud.upload(s,fileName,utf8.encode(jsonEncode(out)));
+      }
       lastOk = DateTime.now();
       s.syncLast = lastOk!.toIso8601String();
       await s.save();
       status.value = SyncStatus.ok;
-      message = 'Синхронизировано';
+      message = farmOn?'Синхронизировано через Farm Server':'Синхронизировано';
     } catch (e) {
       status.value = SyncStatus.error;
       message = 'Ошибка синхронизации: $e';

@@ -1,4 +1,6 @@
+import 'farm_updates.dart';
 import 'dart:io';
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -14,7 +16,8 @@ import '../version.dart';
 class UpdatePage extends StatefulWidget {
   final AppSettings settings;
   final UpdateInfo? found; // уже найденный релиз (из автопроверки)
-  const UpdatePage({super.key, required this.settings, this.found});
+  final File? prepared;
+  const UpdatePage({super.key, required this.settings, this.found, this.prepared});
 
   @override
   State<UpdatePage> createState() => _UpdatePageState();
@@ -30,7 +33,7 @@ class _UpdatePageState extends State<UpdatePage> with SafeSetState {
   late UpdateInfo? _info = widget.found;
   bool _latest = false;
   double? _progress;
-  File? _file;
+  late File? _file = widget.prepared;
 
   @override
   void initState() {
@@ -99,7 +102,7 @@ class _UpdatePageState extends State<UpdatePage> with SafeSetState {
         _file = f;
         _status = 'Загружено: ${a.name}';
       });
-      if (Platform.isAndroid || f.path.toLowerCase().endsWith('.exe')) await _install();
+      // Installation always requires an explicit second click.
     } catch (e) {
       setState(() => _status = 'Ошибка загрузки: $e');
     } finally {
@@ -118,6 +121,8 @@ class _UpdatePageState extends State<UpdatePage> with SafeSetState {
       await launchUrl(Uri.file(f.parent.path));
       return;
     }
+    final confirmed = await showDialog<bool>(context: context, builder: (ctx) => AlertDialog(title: const Text('Установить обновление?'), content: const Text('Программа может закрыться. Сохраните текущую работу.'), actions: [TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Позже')), FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Установить'))]));
+    if (confirmed != true) return;
     final r = await Updater.install(f);
     if (!mounted) return;
     if (r == 'ok') {
@@ -138,6 +143,8 @@ class _UpdatePageState extends State<UpdatePage> with SafeSetState {
       appBar: AppBar(title: const Text('Обновление')),
       body: AgroBackground(
         child: ListView(padding: const EdgeInsets.all(14), children: [
+          if (Platform.isAndroid)
+            Card(child: ListTile(leading:const Icon(Icons.cloud_download),title:const Text('Farm Server · обновления'),onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const FarmUpdatePage())))),
           AgroBox(
             title: 'Установлена версия ${Updater.pretty(appVersion)}',
             icon: Icons.system_update,
@@ -176,13 +183,13 @@ class _UpdatePageState extends State<UpdatePage> with SafeSetState {
                   FilledButton.icon(
                     onPressed: _busy ? null : _download,
                     icon: const Icon(Icons.download),
-                    label: const Text('Скачать и установить'),
+                    label: const Text('Скачать'),
                   )
                 else
                   FilledButton.icon(
                     onPressed: _busy ? null : _install,
                     icon: Icon(Platform.isAndroid ? Icons.install_mobile : Icons.folder_open),
-                    label: Text(Platform.isAndroid ? 'Установить' : 'Открыть папку с архивом'),
+                    label: Text(Platform.isAndroid || (_file?.path.toLowerCase().endsWith('.exe') ?? false) ? 'Установить' : 'Открыть папку с архивом'),
                   ),
                 TextButton.icon(
                   onPressed: () => launchUrl(Uri.parse(u.pageUrl), mode: LaunchMode.externalApplication),
@@ -209,8 +216,8 @@ class _UpdatePageState extends State<UpdatePage> with SafeSetState {
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
-                title: const Text('Проверять при запуске'),
-                subtitle: const Text('Не чаще раза в сутки'),
+                title: const Text('Проверять и скачивать автоматически'),
+                subtitle: const Text('Установка только после подтверждения'),
                 value: s.updateAuto,
                 onChanged: (v) async {
                   setState(() => s.updateAuto = v);
@@ -266,24 +273,40 @@ class UpdateWatcher extends StatefulWidget {
 }
 
 class _UpdateWatcherState extends State<UpdateWatcher> {
+  Timer? _timer;
+  bool _busy = false;
   @override
   void initState() {
     super.initState();
-    Future.delayed(const Duration(seconds: 8), () async {
-      final u = await Updater.autoCheck(widget.settings);
-      if (u == null || !mounted) return;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
-        duration: const Duration(seconds: 12),
-        content: Text('Доступна новая версия ${Updater.pretty(u.version)}'),
-        action: SnackBarAction(
-          label: 'Обновить',
-          onPressed: () => Navigator.push(
-              context, MaterialPageRoute(builder: (_) => UpdatePage(settings: widget.settings, found: u))),
-        ),
-      ));
-    });
+    Future.delayed(const Duration(seconds: 8), _check);
+    _timer = Timer.periodic(const Duration(hours: 6), (_) => unawaited(_check()));
   }
 
+  Future<void> _check() async {
+    if (!mounted || _busy || !widget.settings.updateAuto) return;
+    _busy = true;
+    try {
+      final u = await Updater.autoCheck(widget.settings);
+      if (u == null || !mounted) return;
+      final asset = await Updater.pickAsset(u);
+      if (asset == null) return;
+      final file = await Updater.download(asset, (_) {});
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+        duration: const Duration(seconds: 20),
+        content: Text('Версия ${Updater.pretty(u.version)} скачана'),
+        action: SnackBarAction(label: 'Установить', onPressed: () => Navigator.push(
+          context, MaterialPageRoute(builder: (_) => UpdatePage(settings: widget.settings, found: u, prepared: file)))),
+      ));
+    } catch (_) {
+      // Keep the existing version; retry at the next scheduled check.
+      widget.settings.updateLastCheck = 0;
+      await widget.settings.save();
+    } finally { _busy = false; }
+  }
+
+  @override
+  void dispose() { _timer?.cancel(); super.dispose(); }
   @override
   Widget build(BuildContext context) => widget.child;
 }

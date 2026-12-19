@@ -1,3 +1,4 @@
+import 'screens/farm_updates.dart';
 import 'dart:async';
 
 import 'dart:io';
@@ -72,6 +73,7 @@ Future<void> main() async {
   }
 
   SyncService.instance.init(settings);
+  FarmUpdates.start();
   FarmBridge.start(); // «Открыть в Замер поля» из «Учёта хозяйства» (Windows)
 
   Future.delayed(const Duration(seconds: 25), background);

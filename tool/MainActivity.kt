@@ -120,7 +120,10 @@ class MainActivity : FlutterFragmentActivity() {
                 )
                 return "perm"
             }
-            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fm_update", java.io.File(path))
+            val archive = java.io.File(path)
+            val packageInfo = packageManager.getPackageArchiveInfo(archive.path, 0)
+            if (packageInfo == null || packageInfo.packageName != packageName) return "wrong package"
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fm_update", archive)
             val i = Intent(Intent.ACTION_VIEW)
                 .setDataAndType(uri, "application/vnd.android.package-archive")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
